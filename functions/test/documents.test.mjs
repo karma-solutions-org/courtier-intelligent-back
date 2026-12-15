@@ -5,10 +5,13 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const {
+  buildDetectOcrPrompt,
   buildOcrPrompt,
+  isDossierDocumentType,
   isAnalyzableDocumentType,
   isDossierDocumentPath,
   ocrQuestions,
+  parseDetectedType,
   parseOcrResponse,
   safeDocumentFileName,
 } = require("../lib/shared/index.js");
@@ -168,5 +171,29 @@ describe("chemins et noms de fichiers", () => {
     assert.equal(safeDocumentFileName("Carte grise été 2024.PDF"), "Carte-grise-ete-2024.PDF");
     assert.equal(safeDocumentFileName("../../etc/passwd"), "etc-passwd");
     assert.equal(safeDocumentFileName("***"), "document");
+  });
+});
+
+describe("détection du type de document", () => {
+  it("isDossierDocumentType : seulement les types connus", () => {
+    assert.equal(isDossierDocumentType("carte_grise"), true);
+    assert.equal(isDossierDocumentType("autre"), true);
+    assert.equal(isDossierDocumentType("passeport"), false);
+    assert.equal(isDossierDocumentType(null), false);
+  });
+
+  it("buildDetectOcrPrompt : liste les types proposés, « autre » et la consigne de chacun", () => {
+    const prompt = buildDetectOcrPrompt({ carte_grise: ocrQuestions(SCHEMA, "carte_grise") });
+    assert.match(prompt, /"carte_grise"/);
+    assert.match(prompt, /"autre" : tout autre document/);
+    assert.match(prompt, /### Si "carte_grise"/);
+    assert.doesNotMatch(prompt, /### Si "permis"/);
+  });
+
+  it("parseDetectedType : JSON entouré de texte, type inconnu ou JSON cassé", () => {
+    assert.equal(parseDetectedType('```json\n{"documentType":"permis","fields":[]}\n```'), "permis");
+    assert.equal(parseDetectedType('{"documentType":"passeport"}'), null);
+    assert.equal(parseDetectedType("{documentType: permis"), null);
+    assert.equal(parseDetectedType("aucun json"), null);
   });
 });

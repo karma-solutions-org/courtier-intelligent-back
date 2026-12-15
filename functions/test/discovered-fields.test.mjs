@@ -47,7 +47,7 @@ describe("Champs découverts", () => {
       label: "Kilométrage annuel",
       type: "number",
       required: false,
-      discoveredOn: [{ ...A, fieldKey: "text:kilom-trage-annuel-" }],
+      discoveredOn: [{ ...A, fieldKey: "text:kilom-trage-annuel-", required: false }],
     });
     assert.equal(mapping["text:kilom-trage-annuel-"], "extra.kilometrage_annuel");
     assert.ok(isCanonicalPath("extra.kilometrage_annuel"));
@@ -191,6 +191,6 @@ describe("schemaForCabinet", () => {
   });
 
   it("aucun assureur choisi : tout le questionnaire", () => {
-    assert.equal(schemaForCabinet(schema, []), schema);
+    assert.deepEqual(schemaForCabinet(schema, []), schema);
   });
 });

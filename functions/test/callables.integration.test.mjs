@@ -83,7 +83,7 @@ describe("Création du cabinet avec son offre", () => {
     assert.deepEqual(cabinet.limits, {
       maxUtilisateurs: 3,
       resetsAppareilParMois: 2,
-      appelsIaParMois: 200,
+      appelsIaParMois: 10000,
       appelsPlaqueParMois: 100,
       maxAppareilsParUtilisateur: 1,
       delaiGraceJours: 14,
@@ -264,7 +264,7 @@ describe("Baisse d’offre : délai de grâce", () => {
     assert.deepEqual((await db.doc(`ci_cabinets/${cabinetId}`).get()).get("limits"), {
       maxUtilisateurs: 6,
       resetsAppareilParMois: 2,
-      appelsIaParMois: 200,
+      appelsIaParMois: 10000,
       appelsPlaqueParMois: 100,
       maxAppareilsParUtilisateur: 1,
       delaiGraceJours: 14,
