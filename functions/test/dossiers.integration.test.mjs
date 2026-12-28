@@ -56,8 +56,11 @@ before(async () => {
 });
 
 describe("Création et référence", () => {
-  it("crée un brouillon assigné au créateur, avec la référence AAAA-000001 et les infos de l'assuré", async () => {
+  it("doit créer un brouillon assigné au créateur, avec la référence AAAA-000001 et les infos de l'assuré", async () => {
+    // quand
     const result = await creer();
+
+    // alors
     assert.equal(result.data.reference, `${year}-000001`);
     const created = await dossier(result.data.dossierId);
     assert.equal(created.status, "brouillon");
@@ -76,8 +79,11 @@ describe("Création et référence", () => {
     );
   });
 
-  it("numérote sans doublon, même pour des créations simultanées", async () => {
+  it("doit numéroter sans doublon, même quand les créations sont simultanées", async () => {
+    // quand
     const results = await Promise.all(Array.from({ length: 5 }, () => creer(courtierToken)));
+
+    // alors
     const references = results.map(r => r.data.reference);
     assert.equal(new Set(references).size, 5, references.join(", "));
     assert.ok(references.every(r => /^\d{4}-\d{6}$/.test(r)));
@@ -85,33 +91,61 @@ describe("Création et référence", () => {
     assert.deepEqual(numbers, [2, 3, 4, 5, 6]);
   });
 
-  it("refuse un assuré inconnu et un produit inconnu", async () => {
-    assert.equal((await creer(adminToken, "inexistant")).error?.status, "NOT_FOUND");
+  it("doit refuser un assuré inconnu", async () => {
+    // quand
+    const unknownAssure = await creer(adminToken, "inexistant");
+
+    // alors
+    assert.equal(unknownAssure.error?.status, "NOT_FOUND");
+  });
+
+  it("doit refuser un produit inconnu", async () => {
+    // quand
     const unknownProduct = await call("dossiers-creer", adminToken, { assureId: "assure-1", productId: "habitation" });
+
+    // alors
     assert.equal(unknownProduct.error?.status, "NOT_FOUND");
   });
 
-  it("refuse un produit que le cabinet n'a pas activé", async () => {
+  it("doit refuser un produit que le cabinet n'a pas activé, puis l'accepter quand il l'active", async () => {
+    // étant donné
     await db.doc(`ci_cabinets/${cabinetId}`).update({ enabledProducts: ["moto"] });
-    assert.equal((await creer()).error?.status, "FAILED_PRECONDITION");
+
+    // quand
+    const refused = await creer();
+
+    // alors
+    assert.equal(refused.error?.status, "FAILED_PRECONDITION");
+
+    // quand
     await db.doc(`ci_cabinets/${cabinetId}`).update({ enabledProducts: ["auto"] });
-    assert.ok((await creer()).data?.dossierId);
+    const accepted = await creer();
+
+    // alors
+    assert.ok(accepted.data?.dossierId);
   });
 });
 
 describe("Sauvegarde automatique du brouillon", () => {
   let dossierId;
+  const attempt = patch => call("dossiers-sauvegarder", adminToken, { dossierId, patch });
+
   before(async () => {
     dossierId = (await creer()).data.dossierId;
   });
 
-  it("enregistre les réponses, recalcule la complétude et mémorise la section", async () => {
+  it("doit enregistrer les réponses, recalculer la complétude et mémoriser la section", async () => {
+    // étant donné
     const before = await dossier(dossierId);
+
+    // quand
     const result = await call("dossiers-sauvegarder", adminToken, {
       dossierId,
       patch: { "vehicle.brand": "Renault", "vehicle.vehicleValue": 0, "vehicle.version": null },
       sectionIndex: 2,
     });
+
+    // alors
     assert.equal(result.data.status, "brouillon");
     const saved = await dossier(dossierId);
     assert.equal(saved.data["vehicle.brand"], "Renault");
@@ -128,16 +162,32 @@ describe("Sauvegarde automatique du brouillon", () => {
     );
   });
 
-  it("refuse un champ inconnu, hors modèle canonique ou d'un mauvais type", async () => {
-    const attempt = patch => call("dossiers-sauvegarder", adminToken, { dossierId, patch });
+  it("doit refuser un champ inconnu du modèle canonique", async () => {
+    // alors
     assert.equal((await attempt({ "client.inconnu": "x" })).error?.status, "INVALID_ARGUMENT");
+  });
+
+  it("doit refuser un champ canonique absent du questionnaire", async () => {
+    // alors
     assert.equal(
       (await attempt({ "driver.phone": "0600000000" })).error?.status,
       "INVALID_ARGUMENT",
       "canonique mais absent du questionnaire",
     );
+  });
+
+  it("doit refuser une réponse d'un mauvais type", async () => {
+    // alors
     assert.equal((await attempt({ "vehicle.fiscalPower": "cinq" })).error?.status, "INVALID_ARGUMENT");
+  });
+
+  it("doit refuser une réponse hors des choix proposés", async () => {
+    // alors
     assert.equal((await attempt({ "vehicle.usage": "spatial" })).error?.status, "INVALID_ARGUMENT");
+  });
+
+  it("doit refuser un antécédent sans son niveau de connaissance", async () => {
+    // alors
     assert.equal(
       (await attempt({ "insuranceHistory.claimsCount": 3 })).error?.status,
       "INVALID_ARGUMENT",
@@ -145,8 +195,11 @@ describe("Sauvegarde automatique du brouillon", () => {
     );
   });
 
-  it("trace dans l'historique quand la modification est explicite", async () => {
+  it("doit tracer la modification dans l'historique quand elle est explicite", async () => {
+    // quand
     await call("dossiers-sauvegarder", adminToken, { dossierId, patch: { "vehicle.model": "Clio" }, event: true });
+
+    // alors
     const types = (await events(dossierId)).map(e => e.type);
     assert.deepEqual(types, ["created", "data_updated"]);
   });
@@ -158,65 +211,96 @@ describe("Complétude et machine à états", () => {
     dossierId = (await creer()).data.dossierId;
   });
 
-  it("bloque le statut « complet » tant qu’il manque un champ obligatoire", async () => {
+  it("doit bloquer le statut « complet » quand il manque un champ obligatoire", async () => {
+    // quand
     const refused = await call("dossiers-changerStatut", adminToken, { dossierId, status: "complet" });
+
+    // alors
     assert.equal(refused.error?.status, "FAILED_PRECONDITION");
     assert.equal(refused.error.details?.reason, "incomplete");
     assert.ok(refused.error.details.missing.includes("vehicle.registration"));
     assert.equal((await dossier(dossierId)).status, "brouillon");
   });
 
-  it("refuse une transition interdite", async () => {
+  it("doit refuser une transition interdite", async () => {
+    // quand
     const refused = await call("dossiers-changerStatut", adminToken, { dossierId, status: "tarification" });
+
+    // alors
     assert.equal(refused.error?.status, "FAILED_PRECONDITION");
     assert.equal(refused.error.details?.reason, "invalid_transition");
-    assert.equal(
-      (await call("dossiers-changerStatut", adminToken, { dossierId, status: "nimporte" })).error?.status,
-      "INVALID_ARGUMENT",
-    );
   });
 
-  it("passe en « complet » une fois tout renseigné, et le trace", async () => {
+  it("doit refuser un statut inconnu", async () => {
+    // quand
+    const refused = await call("dossiers-changerStatut", adminToken, { dossierId, status: "nimporte" });
+
+    // alors
+    assert.equal(refused.error?.status, "INVALID_ARGUMENT");
+  });
+
+  it("doit passer en « complet », et le tracer, quand tout est renseigné", async () => {
+    // quand
     await call("dossiers-sauvegarder", adminToken, { dossierId, patch: completeAutoData() });
+
+    // alors
     assert.deepEqual((await dossier(dossierId)).completeness, { ok: true, missing: [] });
-    assert.deepEqual((await call("dossiers-changerStatut", adminToken, { dossierId, status: "complet" })).data, {
-      status: "complet",
-    });
+
+    // quand
+    const result = await call("dossiers-changerStatut", adminToken, { dossierId, status: "complet" });
+
+    // alors
+    assert.deepEqual(result.data, { status: "complet" });
     const last = (await events(dossierId)).at(-1);
     assert.equal(last.type, "status_changed");
     assert.deepEqual(last.data, { from: "brouillon", to: "complet" });
   });
 
-  it("un dossier « complet » qui perd une information obligatoire repasse en brouillon", async () => {
+  it("doit repasser un dossier « complet » en brouillon quand il perd une information obligatoire", async () => {
+    // quand
     const result = await call("dossiers-sauvegarder", adminToken, { dossierId, patch: { "vehicle.registration": "" } });
+
+    // alors
     assert.equal(result.data.status, "brouillon");
     assert.equal((await dossier(dossierId)).status, "brouillon");
     const last = (await events(dossierId)).at(-1);
     assert.deepEqual(last.data, { from: "complet", to: "brouillon", automatic: true });
   });
 
-  it("« sans suite » : seulement par classerSansSuite, avec un motif, puis plus aucune transition", async () => {
+  it("doit ne poser « sans suite » que par classerSansSuite", async () => {
+    // quand
     const viaStatus = await call("dossiers-changerStatut", adminToken, { dossierId, status: "sans_suite" });
-    assert.equal(viaStatus.error?.details?.reason, "use_sans_suite");
-    assert.equal(
-      (await call("dossiers-classerSansSuite", adminToken, { dossierId })).error?.status,
-      "INVALID_ARGUMENT",
-    );
 
+    // alors
+    assert.equal(viaStatus.error?.details?.reason, "use_sans_suite");
+  });
+
+  it("doit refuser de classer sans suite quand le motif manque", async () => {
+    // quand
+    const refused = await call("dossiers-classerSansSuite", adminToken, { dossierId });
+
+    // alors
+    assert.equal(refused.error?.status, "INVALID_ARGUMENT");
+  });
+
+  it("doit classer le dossier sans suite avec son motif, puis refuser toute transition", async () => {
+    // quand
     const result = await call("dossiers-classerSansSuite", adminToken, { dossierId, motif: "Client injoignable" });
+
+    // alors
     assert.deepEqual(result.data, { status: "sans_suite", cancelledJobs: 0 });
     const closed = await dossier(dossierId);
     assert.equal(closed.status, "sans_suite");
     assert.equal(closed.outcome.result, "sans_suite");
     assert.equal(closed.outcome.motif, "Client injoignable");
-    assert.equal(
-      (await call("dossiers-classerSansSuite", adminToken, { dossierId, motif: "encore" })).error?.details?.reason,
-      "invalid_transition",
-    );
-    assert.equal(
-      (await call("dossiers-changerStatut", adminToken, { dossierId, status: "complet" })).error?.details?.reason,
-      "invalid_transition",
-    );
+
+    // quand
+    const closedAgain = await call("dossiers-classerSansSuite", adminToken, { dossierId, motif: "encore" });
+    const reopened = await call("dossiers-changerStatut", adminToken, { dossierId, status: "complet" });
+
+    // alors
+    assert.equal(closedAgain.error?.details?.reason, "invalid_transition");
+    assert.equal(reopened.error?.details?.reason, "invalid_transition");
   });
 });
 
@@ -226,19 +310,27 @@ describe("Assignation", () => {
     dossierId = (await creer(adminToken)).data.dossierId;
   });
 
-  it("un courtier ne réassigne pas le dossier d'un autre", async () => {
+  it("doit refuser à un courtier de réassigner le dossier d'un autre", async () => {
+    // quand
     const refused = await call("dossiers-assigner", courtierToken, { dossierId, uid: courtierUid });
+
+    // alors
     assert.equal(refused.error?.status, "PERMISSION_DENIED");
   });
 
-  it("l'admin assigne à un courtier, qui peut ensuite le réassigner, avec trace", async () => {
-    assert.deepEqual((await call("dossiers-assigner", adminToken, { dossierId, uid: courtierUid })).data, {
-      success: true,
-    });
+  it("doit laisser l'admin assigner le dossier à un courtier, puis ce courtier le réassigner, avec trace", async () => {
+    // quand
+    const byAdmin = await call("dossiers-assigner", adminToken, { dossierId, uid: courtierUid });
+
+    // alors
+    assert.deepEqual(byAdmin.data, { success: true });
     assert.equal((await dossier(dossierId)).assignedTo, courtierUid);
-    assert.deepEqual((await call("dossiers-assigner", courtierToken, { dossierId, uid: adminUid })).data, {
-      success: true,
-    });
+
+    // quand
+    const byCourtier = await call("dossiers-assigner", courtierToken, { dossierId, uid: adminUid });
+
+    // alors
+    assert.deepEqual(byCourtier.data, { success: true });
     const assigned = (await events(dossierId)).filter(e => e.type === "assigned");
     assert.deepEqual(
       assigned.map(e => e.data),
@@ -249,22 +341,36 @@ describe("Assignation", () => {
     );
   });
 
-  it("refuse un membre désactivé ou étranger au cabinet", async () => {
-    assert.equal(
-      (await call("dossiers-assigner", adminToken, { dossierId, uid: "inconnu" })).error?.status,
-      "FAILED_PRECONDITION",
-    );
+  it("doit refuser une personne étrangère au cabinet", async () => {
+    // quand
+    const refused = await call("dossiers-assigner", adminToken, { dossierId, uid: "inconnu" });
+
+    // alors
+    assert.equal(refused.error?.status, "FAILED_PRECONDITION");
+  });
+
+  it("doit refuser un membre désactivé", async () => {
+    // étant donné
     await db.doc(`ci_cabinets/${cabinetId}/ci_members/${courtierUid}`).update({ status: "disabled" });
-    assert.equal(
-      (await call("dossiers-assigner", adminToken, { dossierId, uid: courtierUid })).error?.status,
-      "FAILED_PRECONDITION",
-    );
+
+    // quand
+    const refused = await call("dossiers-assigner", adminToken, { dossierId, uid: courtierUid });
+
+    // alors
+    assert.equal(refused.error?.status, "FAILED_PRECONDITION");
+
+    // Remise en état pour les tests suivants.
     await db.doc(`ci_cabinets/${cabinetId}/ci_members/${courtierUid}`).update({ status: "active" });
   });
 
-  it("ne trace rien quand le dossier est déjà assigné à cette personne", async () => {
+  it("doit ne rien tracer quand le dossier est déjà assigné à cette personne", async () => {
+    // étant donné
     const before = (await events(dossierId)).length;
+
+    // quand
     await call("dossiers-assigner", adminToken, { dossierId, uid: adminUid });
+
+    // alors
     assert.equal((await events(dossierId)).length, before);
   });
 });
@@ -278,37 +384,64 @@ describe("Création de client (assures-creer)", () => {
     ...extra,
   });
 
-  it("crée le client, puis bloque un doublon de SIRET ou d’email hors corbeille", async () => {
+  it("doit créer le client, puis bloquer un doublon de SIRET ou d’email hors corbeille", async () => {
+    // quand
     const created = await call(
       "assures-creer",
       adminToken,
       fiche({ siret: "11112222333344", email: "Jeanne@Martin.fr" }),
     );
+
+    // alors
     const id = created.data?.id;
     assert.ok(id);
     const saved = (await db.doc(`ci_cabinets/${cabinetId}/ci_assures/${id}`).get()).data();
     assert.equal(saved.email, "jeanne@martin.fr");
     assert.equal(saved.createdBy, adminUid);
 
+    // quand
     const sameSiret = await call("assures-creer", courtierToken, fiche({ siret: "1111 2222 3333 44" }));
+
+    // alors
     assert.equal(sameSiret.error?.status, "ALREADY_EXISTS");
     assert.equal(sameSiret.error.details?.reason, "duplicate_assure");
     assert.equal(sameSiret.error.details?.duplicateId, id);
+
+    // quand
     const sameEmail = await call("assures-creer", courtierToken, fiche({ email: "jeanne@martin.fr" }));
+
+    // alors
     assert.equal(sameEmail.error?.details?.field, "email");
   });
 
-  it("un client en corbeille ne bloque pas, et un homonyme non plus (simple avertissement)", async () => {
+  it("doit créer le client quand celui qui a le même SIRET est en corbeille", async () => {
+    // étant donné
     const first = await call("assures-creer", adminToken, fiche({ siret: "55556666777788" }));
     await db
       .doc(`ci_cabinets/${cabinetId}/ci_assures/${first.data.id}`)
       .update({ deletedAt: admin.firestore.Timestamp.now() });
-    assert.ok((await call("assures-creer", adminToken, fiche({ siret: "55556666777788" }))).data?.id);
-    assert.ok((await call("assures-creer", adminToken, fiche())).data?.id);
+
+    // quand
+    const created = await call("assures-creer", adminToken, fiche({ siret: "55556666777788" }));
+
+    // alors
+    assert.ok(created.data?.id);
   });
 
-  it("refuse une fiche invalide", async () => {
+  it("doit créer un homonyme d'un client existant (simple avertissement)", async () => {
+    // quand
+    // Même nom que les clients créés par les tests précédents, sans SIRET ni email.
+    const created = await call("assures-creer", adminToken, fiche());
+
+    // alors
+    assert.ok(created.data?.id);
+  });
+
+  it("doit refuser une fiche invalide", async () => {
+    // quand
     const refused = await call("assures-creer", adminToken, fiche({ siret: "1234" }));
+
+    // alors
     assert.equal(refused.error?.status, "INVALID_ARGUMENT");
   });
 });
@@ -316,53 +449,95 @@ describe("Création de client (assures-creer)", () => {
 describe("Modification de client (assures-modifier)", () => {
   const fiche = extra => ({ type: "pro", firstName: "Paul", lastName: "Durand", companyName: "Durand SAS", ...extra });
 
-  it("modifie le client, garde son SIRET/email, et bloque le SIRET ou l’email d’un autre client hors corbeille", async () => {
-    const a = (await call("assures-creer", adminToken, fiche({ siret: "20002000200020", email: "a@durand.fr" }))).data
-      .id;
-    const b = (await call("assures-creer", adminToken, fiche({ siret: "30003000300030", email: "b@durand.fr" }))).data
-      .id;
+  describe("étant donné deux clients, chacun avec son SIRET et son email", () => {
+    let a;
+    let b;
 
-    const same = await call("assures-modifier", courtierToken, {
-      id: a,
-      fiche: fiche({ siret: "20002000200020", email: "A@durand.fr", phone: "0611" }),
+    before(async () => {
+      a = (await call("assures-creer", adminToken, fiche({ siret: "20002000200020", email: "a@durand.fr" }))).data.id;
+      b = (await call("assures-creer", adminToken, fiche({ siret: "30003000300030", email: "b@durand.fr" }))).data.id;
     });
-    assert.equal(same.data?.id, a);
-    const saved = (await db.doc(`ci_cabinets/${cabinetId}/ci_assures/${a}`).get()).data();
-    assert.equal(saved.phone, "0611");
-    assert.equal(saved.createdBy, adminUid);
-    assert.ok(saved.updatedAt);
 
-    const dupSiret = await call("assures-modifier", courtierToken, {
-      id: a,
-      fiche: fiche({ siret: "3000 3000 3000 30" }),
+    it("doit modifier le client quand il garde son SIRET et son email", async () => {
+      // quand
+      const same = await call("assures-modifier", courtierToken, {
+        id: a,
+        fiche: fiche({ siret: "20002000200020", email: "A@durand.fr", phone: "0611" }),
+      });
+
+      // alors
+      assert.equal(same.data?.id, a);
+      const saved = (await db.doc(`ci_cabinets/${cabinetId}/ci_assures/${a}`).get()).data();
+      assert.equal(saved.phone, "0611");
+      assert.equal(saved.createdBy, adminUid);
+      assert.ok(saved.updatedAt);
     });
-    assert.equal(dupSiret.error?.status, "ALREADY_EXISTS");
-    assert.equal(dupSiret.error.details?.duplicateId, b);
-    const dupEmail = await call("assures-modifier", courtierToken, { id: a, fiche: fiche({ email: "b@durand.fr" }) });
-    assert.equal(dupEmail.error?.details?.field, "email");
 
-    await db.doc(`ci_cabinets/${cabinetId}/ci_assures/${b}`).update({ deletedAt: admin.firestore.Timestamp.now() });
-    assert.equal(
-      (await call("assures-modifier", adminToken, { id: a, fiche: fiche({ siret: "30003000300030" }) })).data?.id,
-      a,
-    );
+    it("doit bloquer le SIRET d'un autre client", async () => {
+      // quand
+      const dupSiret = await call("assures-modifier", courtierToken, {
+        id: a,
+        fiche: fiche({ siret: "3000 3000 3000 30" }),
+      });
+
+      // alors
+      assert.equal(dupSiret.error?.status, "ALREADY_EXISTS");
+      assert.equal(dupSiret.error.details?.duplicateId, b);
+    });
+
+    it("doit bloquer l'email d'un autre client", async () => {
+      // quand
+      const dupEmail = await call("assures-modifier", courtierToken, { id: a, fiche: fiche({ email: "b@durand.fr" }) });
+
+      // alors
+      assert.equal(dupEmail.error?.details?.field, "email");
+    });
+
+    it("doit accepter le SIRET d'un autre client quand celui-ci est en corbeille", async () => {
+      // étant donné
+      await db.doc(`ci_cabinets/${cabinetId}/ci_assures/${b}`).update({ deletedAt: admin.firestore.Timestamp.now() });
+
+      // quand
+      const result = await call("assures-modifier", adminToken, { id: a, fiche: fiche({ siret: "30003000300030" }) });
+
+      // alors
+      assert.equal(result.data?.id, a);
+    });
   });
 
-  it("refuse une fiche invalide, un client inconnu ou en corbeille", async () => {
-    const id = (await call("assures-creer", adminToken, fiche())).data.id;
-    assert.equal(
-      (await call("assures-modifier", adminToken, { id, fiche: fiche({ email: "x" }) })).error?.status,
-      "INVALID_ARGUMENT",
-    );
-    assert.equal(
-      (await call("assures-modifier", adminToken, { id: "inconnu", fiche: fiche() })).error?.status,
-      "NOT_FOUND",
-    );
-    await db.doc(`ci_cabinets/${cabinetId}/ci_assures/${id}`).update({ deletedAt: admin.firestore.Timestamp.now() });
-    assert.equal(
-      (await call("assures-modifier", adminToken, { id, fiche: fiche() })).error?.status,
-      "FAILED_PRECONDITION",
-    );
+  describe("étant donné un client enregistré", () => {
+    let id;
+
+    before(async () => {
+      id = (await call("assures-creer", adminToken, fiche())).data.id;
+    });
+
+    it("doit refuser une fiche invalide", async () => {
+      // quand
+      const refused = await call("assures-modifier", adminToken, { id, fiche: fiche({ email: "x" }) });
+
+      // alors
+      assert.equal(refused.error?.status, "INVALID_ARGUMENT");
+    });
+
+    it("doit refuser un client inconnu", async () => {
+      // quand
+      const refused = await call("assures-modifier", adminToken, { id: "inconnu", fiche: fiche() });
+
+      // alors
+      assert.equal(refused.error?.status, "NOT_FOUND");
+    });
+
+    it("doit refuser la modification quand le client est en corbeille", async () => {
+      // étant donné
+      await db.doc(`ci_cabinets/${cabinetId}/ci_assures/${id}`).update({ deletedAt: admin.firestore.Timestamp.now() });
+
+      // quand
+      const refused = await call("assures-modifier", adminToken, { id, fiche: fiche() });
+
+      // alors
+      assert.equal(refused.error?.status, "FAILED_PRECONDITION");
+    });
   });
 });
 
@@ -378,14 +553,19 @@ describe("Reprise du dernier dossier du client (dossiers-creer)", () => {
     });
   });
 
-  it("premier dossier du client : rien n'est repris", async () => {
-    const created = await dossier((await creer(adminToken, assureId)).data.dossierId);
+  it("doit ne rien reprendre quand c'est le premier dossier du client", async () => {
+    // quand
+    const { dossierId } = (await creer(adminToken, assureId)).data;
+
+    // alors
+    const created = await dossier(dossierId);
     assert.equal(created.reusedFrom, null);
     assert.deepEqual(created.toVerify, []);
     assert.equal(created.data["vehicle.brand"], undefined);
   });
 
-  it("reprend véhicule, conducteur et antécédents du dernier dossier ; les antécédents sont « à vérifier »", async () => {
+  it("doit reprendre véhicule, conducteur et antécédents du dernier dossier, avec les antécédents « à vérifier »", async () => {
+    // étant donné
     const first = await creer(adminToken, assureId);
     await call("dossiers-sauvegarder", adminToken, {
       dossierId: first.data.dossierId,
@@ -397,7 +577,11 @@ describe("Reprise du dernier dossier du client (dossiers-creer)", () => {
         "client.firstName": "Autre prénom",
       },
     });
+
+    // quand
     const second = await creer(adminToken, assureId);
+
+    // alors
     const created = await dossier(second.data.dossierId);
     assert.deepEqual(created.reusedFrom, { dossierId: first.data.dossierId, reference: first.data.reference });
     assert.equal(created.data["vehicle.brand"], "Peugeot");
@@ -411,34 +595,60 @@ describe("Reprise du dernier dossier du client (dossiers-creer)", () => {
     assert.equal(event.data.toVerify, 2);
   });
 
-  it("ignore un dossier précédent dans la corbeille", async () => {
+  it("doit ignorer un dossier précédent quand il est dans la corbeille", async () => {
+    // étant donné
     const latest = await creer(adminToken, assureId);
     await call("dossiers-sauvegarder", adminToken, {
       dossierId: latest.data.dossierId,
       patch: { "vehicle.brand": "Fiat" },
     });
     await db.doc(`ci_cabinets/${cabinetId}/ci_dossiers/${latest.data.dossierId}`).update({ deletedAt: new Date() });
-    const created = await dossier((await creer(adminToken, assureId)).data.dossierId);
+
+    // quand
+    const { dossierId } = (await creer(adminToken, assureId)).data;
+
+    // alors
+    const created = await dossier(dossierId);
     assert.equal(created.data["vehicle.brand"], "Peugeot");
   });
 
-  it("une réponse modifiée ou confirmée n'est plus « à vérifier »", async () => {
-    const created = await creer(adminToken, assureId);
-    const dossierId = created.data.dossierId;
-    await call("dossiers-sauvegarder", adminToken, {
-      dossierId,
-      patch: { "insuranceHistory.bonusMalus": { value: 0.9, knowledge: "KNOWN" } },
+  describe("étant donné un dossier repris, avec deux réponses « à vérifier »", () => {
+    let dossierId;
+
+    before(async () => {
+      const created = await creer(adminToken, assureId);
+      dossierId = created.data.dossierId;
     });
-    assert.deepEqual((await dossier(dossierId)).toVerify, ["insuranceHistory.previousInsurer"]);
-    await call("dossiers-sauvegarder", adminToken, {
-      dossierId,
-      patch: {},
-      verified: ["insuranceHistory.previousInsurer"],
+
+    it("doit retirer une réponse de la liste « à vérifier » quand elle est modifiée, puis quand elle est confirmée", async () => {
+      // quand
+      await call("dossiers-sauvegarder", adminToken, {
+        dossierId,
+        patch: { "insuranceHistory.bonusMalus": { value: 0.9, knowledge: "KNOWN" } },
+      });
+
+      // alors
+      assert.deepEqual((await dossier(dossierId)).toVerify, ["insuranceHistory.previousInsurer"]);
+
+      // quand
+      await call("dossiers-sauvegarder", adminToken, {
+        dossierId,
+        patch: {},
+        verified: ["insuranceHistory.previousInsurer"],
+      });
+
+      // alors
+      const saved = await dossier(dossierId);
+      assert.deepEqual(saved.toVerify, []);
+      assert.equal(saved.data["insuranceHistory.previousInsurer"], "MAAF", "confirmer ne change pas la réponse");
     });
-    const saved = await dossier(dossierId);
-    assert.deepEqual(saved.toVerify, []);
-    assert.equal(saved.data["insuranceHistory.previousInsurer"], "MAAF", "confirmer ne change pas la réponse");
-    const refused = await call("dossiers-sauvegarder", adminToken, { dossierId, patch: {}, verified: "x" });
-    assert.equal(refused.error?.status, "INVALID_ARGUMENT");
+
+    it("doit refuser une liste de réponses confirmées invalide", async () => {
+      // quand
+      const refused = await call("dossiers-sauvegarder", adminToken, { dossierId, patch: {}, verified: "x" });
+
+      // alors
+      assert.equal(refused.error?.status, "INVALID_ARGUMENT");
+    });
   });
 });

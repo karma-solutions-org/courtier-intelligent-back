@@ -56,8 +56,11 @@ const completeData = () => ({
 });
 
 describe("Complétude", () => {
-  it("un dossier vide liste tous les champs obligatoires visibles", () => {
+  it("doit lister tous les champs obligatoires visibles quand le dossier est vide", () => {
+    // quand
     const { ok, missing } = computeCompleteness(schema, {});
+
+    // alors
     assert.equal(ok, false);
     assert.ok(missing.includes("client.lastName"));
     assert.ok(missing.includes("insuranceHistory.currentlyInsured"));
@@ -66,33 +69,50 @@ describe("Complétude", () => {
     assert.ok(!missing.includes("insuranceHistory.terminatedByInsurer"));
   });
 
-  it("un dossier avec toutes les réponses obligatoires est complet", () => {
+  it("doit dire le dossier complet quand toutes les réponses obligatoires sont là", () => {
+    // alors
     assert.deepEqual(computeCompleteness(schema, completeData()), { ok: true, missing: [] });
   });
 
-  it("une condition remplie rend ses champs obligatoires", () => {
+  it("doit rendre obligatoires les champs d'une condition quand elle est remplie", () => {
+    // étant donné
     const data = { ...completeData(), "insuranceHistory.currentlyInsured": true };
+
+    // alors
     assert.deepEqual(computeCompleteness(schema, data).missing, ["insuranceHistory.previousInsurer"]);
   });
 
-  it("0 et false sont des réponses, pas des champs manquants", () => {
+  it("doit prendre 0 et false pour des réponses", () => {
+    // alors
     assert.equal(isAnswered(0), true);
     assert.equal(isAnswered(false), true);
+  });
+
+  it("doit ne pas prendre un texte vide ou une valeur absente pour une réponse", () => {
+    // alors
     assert.equal(isAnswered(""), false);
     assert.equal(isAnswered("  "), false);
     assert.equal(isAnswered(null), false);
     assert.equal(isAnswered(undefined), false);
   });
 
-  it("« l'assuré ne sait pas » est une réponse, « inconnu » n'en est pas une", () => {
+  it("doit prendre « l'assuré ne sait pas » et une valeur connue pour des réponses", () => {
+    // alors
     assert.equal(isAnswered({ value: null, knowledge: "DECLARED_UNKNOWN" }), true);
-    assert.equal(isAnswered({ value: null, knowledge: "UNKNOWN" }), false);
-    assert.equal(isAnswered({ value: null, knowledge: "KNOWN" }), false);
     assert.equal(isAnswered({ value: 0, knowledge: "KNOWN" }), true);
   });
 
-  it("visibilité conditionnelle", () => {
+  it("doit ne pas prendre « inconnu », ou « connu » sans valeur, pour une réponse", () => {
+    // alors
+    assert.equal(isAnswered({ value: null, knowledge: "UNKNOWN" }), false);
+    assert.equal(isAnswered({ value: null, knowledge: "KNOWN" }), false);
+  });
+
+  it("doit ne montrer une question conditionnelle que quand sa condition est remplie", () => {
+    // étant donné
     const q = question("insuranceHistory.previousInsurer");
+
+    // alors
     assert.equal(isQuestionVisible(q, {}), false);
     assert.equal(isQuestionVisible(q, { "insuranceHistory.currentlyInsured": false }), false);
     assert.equal(isQuestionVisible(q, { "insuranceHistory.currentlyInsured": true }), true);
@@ -100,7 +120,8 @@ describe("Complétude", () => {
 });
 
 describe("Validation des réponses", () => {
-  it("accepte les bons types", () => {
+  it("doit accepter les bons types", () => {
+    // alors
     assert.equal(validateAnswer(question("client.lastName"), "Dupont"), null);
     assert.equal(validateAnswer(question("vehicle.fiscalPower"), 5), null);
     assert.equal(validateAnswer(question("insuranceHistory.currentlyInsured"), true), null);
@@ -110,7 +131,8 @@ describe("Validation des réponses", () => {
     assert.equal(validateAnswer(question("client.lastName"), null), null);
   });
 
-  it("refuse les mauvais types et valeurs", () => {
+  it("doit refuser les mauvais types et valeurs", () => {
+    // alors
     assert.match(validateAnswer(question("vehicle.fiscalPower"), "5"), /nombre/);
     assert.match(validateAnswer(question("vehicle.fiscalPower"), Number.NaN), /nombre/);
     assert.match(validateAnswer(question("insuranceHistory.currentlyInsured"), "oui"), /oui ou non/);
@@ -120,78 +142,112 @@ describe("Validation des réponses", () => {
     assert.match(validateAnswer(question("client.lastName"), 42), /texte/);
   });
 
-  it("un champ avec niveau de connaissance exige une réponse structurée et cohérente", () => {
+  describe("étant donné un champ avec niveau de connaissance", () => {
     const q = question("insuranceHistory.claimsCount");
-    assert.match(validateAnswer(q, 2), /niveau de connaissance/);
-    assert.match(validateAnswer(q, { value: 2, knowledge: "AUTRE" }), /invalide/);
-    assert.match(validateAnswer(q, { value: null, knowledge: "KNOWN" }), /manquante/);
-    assert.equal(validateAnswer(q, { value: null, knowledge: "DECLARED_UNKNOWN" }), null);
+
+    it("doit refuser une réponse non structurée ou incohérente", () => {
+      // alors
+      assert.match(validateAnswer(q, 2), /niveau de connaissance/);
+      assert.match(validateAnswer(q, { value: 2, knowledge: "AUTRE" }), /invalide/);
+      assert.match(validateAnswer(q, { value: null, knowledge: "KNOWN" }), /manquante/);
+    });
+
+    it("doit accepter « l'assuré ne sait pas » sans valeur", () => {
+      // alors
+      assert.equal(validateAnswer(q, { value: null, knowledge: "DECLARED_UNKNOWN" }), null);
+    });
   });
 
-  it("retrouve une question par chemin, et jamais hors du modèle canonique", () => {
+  it("doit retrouver une question par son chemin", () => {
+    // alors
     assert.ok(question("client.lastName"));
+  });
+
+  it("doit ne trouver aucune question hors du modèle canonique", () => {
+    // alors
     assert.equal(question("client.inconnu"), null);
     assert.equal(question("__proto__"), null);
   });
 });
 
 describe("quoteData", () => {
-  it("conserve null, 0 et false, sans inventer de valeur", () => {
+  it("doit conserver null, 0 et false, sans inventer de valeur", () => {
+    // quand
     const quote = buildQuoteData(schema, {
       ...completeData(),
       "vehicle.vehicleValue": 0,
       "client.phone": "",
     });
+
+    // alors
     assert.equal(quote["vehicle.vehicleValue"], 0);
     assert.equal(quote["insuranceHistory.currentlyInsured"], false);
     assert.equal(quote["client.phone"], null, "chaîne vide = non renseigné");
     assert.equal(quote["vehicle.purchaseDate"], null, "jamais demandé = null, pas de valeur par défaut");
   });
 
-  it("conserve le niveau de connaissance des champs sensibles", () => {
+  it("doit conserver le niveau de connaissance des champs sensibles", () => {
+    // quand
     const quote = buildQuoteData(schema, {
       ...completeData(),
       "insuranceHistory.claimsCount": { value: 2, knowledge: "KNOWN" },
       "insuranceHistory.seniority": { value: null, knowledge: "DECLARED_UNKNOWN" },
     });
+
+    // alors
     assert.deepEqual(quote["insuranceHistory.claimsCount"], { value: 2, knowledge: "KNOWN" });
     assert.deepEqual(quote["insuranceHistory.seniority"], { value: null, knowledge: "DECLARED_UNKNOWN" });
     assert.deepEqual(quote["insuranceHistory.responsibleClaimsCount"], { value: null, knowledge: "UNKNOWN" });
   });
 
-  it("écarte les champs masqués par une condition, même s’ils ont une valeur", () => {
+  it("doit écarter un champ masqué par une condition, même s’il a une valeur", () => {
+    // quand
     const quote = buildQuoteData(schema, { ...completeData(), "insuranceHistory.previousInsurer": "Ancien assureur" });
+
+    // alors
     assert.ok(!("insuranceHistory.previousInsurer" in quote));
+  });
+
+  it("doit garder un champ conditionnel quand sa condition est remplie", () => {
+    // quand
     const insured = buildQuoteData(schema, {
       ...completeData(),
       "insuranceHistory.currentlyInsured": true,
       "insuranceHistory.previousInsurer": "Ancien assureur",
     });
+
+    // alors
     assert.equal(insured["insuranceHistory.previousInsurer"], "Ancien assureur");
   });
 
-  it("n'inclut aucun chemin hors du questionnaire du produit", () => {
+  it("doit n'inclure aucun chemin hors du questionnaire du produit", () => {
+    // quand
     const quote = buildQuoteData(schema, { ...completeData(), "driver.phone": "0600000000" });
+
+    // alors
     assert.ok(!("driver.phone" in quote));
   });
 });
 
 describe("Machine à états", () => {
-  it("autorise les transitions prévues", () => {
+  it("doit autoriser les transitions prévues", () => {
+    // alors
     assert.equal(isTransitionAllowed("brouillon", "complet"), true);
     assert.equal(isTransitionAllowed("complet", "brouillon"), true);
     assert.equal(isTransitionAllowed("complet", "besoin_valide"), true);
     assert.equal(isTransitionAllowed("proposition_envoyee", "souscrit"), true);
   });
 
-  it("refuse les transitions interdites", () => {
+  it("doit refuser les transitions interdites", () => {
+    // alors
     assert.equal(isTransitionAllowed("brouillon", "tarification"), false);
     assert.equal(isTransitionAllowed("brouillon", "souscrit"), false);
     assert.equal(isTransitionAllowed("brouillon", "brouillon"), false);
     assert.equal(isTransitionAllowed("complet", "decision"), false);
   });
 
-  it("les statuts finaux sont définitifs", () => {
+  it("doit ne laisser sortir aucun dossier d'un statut final", () => {
+    // alors
     for (const final of ["souscrit", "refuse"]) {
       for (const target of ["brouillon", "complet", "tarification"]) {
         assert.equal(isTransitionAllowed(final, target), false, `${final} → ${target}`);
@@ -201,7 +257,8 @@ describe("Machine à états", () => {
 });
 
 describe("Référence du dossier", () => {
-  it("suit le format AAAA-NNNNNN", () => {
+  it("doit suivre le format AAAA-NNNNNN", () => {
+    // alors
     assert.equal(formatReference(2026, 123), "2026-000123");
     assert.equal(formatReference(2026, 1), "2026-000001");
     assert.equal(formatReference(2027, 1234567), "2027-1234567");

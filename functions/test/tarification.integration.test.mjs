@@ -1,7 +1,7 @@
 // Tests d'intégration des functions tarification-* dans les emulators : lancement (bloqué sans besoin validé),
 // relance d'un job en échec, réponses aux champs manquants, saisie manuelle d'une offre.
 // Lancer avec : npm run test:integration
-import { before, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { call, completeAutoData, DEVICE_A, ops, ouvrir, PASSWORD, signIn } from "./helpers.mjs";
@@ -75,17 +75,29 @@ before(async () => {
 });
 
 describe("Lancer une tarification", () => {
-  it("refuse tant que le besoin n’est pas validé", async () => {
+  const DEMO = "assureur-horizon-local"; // autoSubmitAllowed: true au catalogue (démo locale)
+
+  it("doit refuser quand le besoin n’est pas validé", async () => {
+    // étant donné
     const dossierId = await newDossier({ validated: false });
+
+    // quand
     const { error } = await lancer(dossierId);
+
+    // alors
     assert.equal(error.status, "FAILED_PRECONDITION");
     assert.equal(error.details.reason, "need_not_validated");
     assert.equal(await job(dossierId), undefined);
   });
 
-  it("écrit le job « requested » avec quoteData, passe le dossier en tarification et renvoie l’extranet", async () => {
+  it("doit écrire le job « requested » avec quoteData, passer le dossier en tarification et renvoyer l’extranet", async () => {
+    // étant donné
     const dossierId = await newDossier();
+
+    // quand
     const { data } = await lancer(dossierId);
+
+    // alors
     assert.equal(data.dossierStatus, "tarification");
     assert.equal(data.attempts, 1);
     assert.match(data.extranetUrl, /^https:\/\/authentification-courtage\.allianz\.fr\//);
@@ -101,39 +113,83 @@ describe("Lancer une tarification", () => {
     assert.ok((await eventTypes(dossierId)).includes("pricing_requested"));
   });
 
-  it("ne relance pas un job en cours, refuse un assureur inconnu", async () => {
+  describe("étant donné une tarification en cours chez Allianz", () => {
+    let dossierId;
+
+    beforeEach(async () => {
+      dossierId = await newDossier();
+      await lancer(dossierId);
+    });
+
+    it("doit ne pas relancer le job en cours", async () => {
+      // quand
+      const { error } = await lancer(dossierId);
+
+      // alors
+      assert.equal(error.details.reason, "job_in_progress");
+    });
+
+    it("doit refuser un assureur inconnu", async () => {
+      // quand
+      const { error } = await lancer(dossierId, "assureur-inconnu");
+
+      // alors
+      assert.equal(error.status, "NOT_FOUND");
+    });
+  });
+
+  it("doit ne pas autoriser le clic final automatique quand le cabinet ne l’a pas activé", async () => {
+    // étant donné
     const dossierId = await newDossier();
-    await lancer(dossierId);
-    assert.equal((await lancer(dossierId)).error.details.reason, "job_in_progress");
-    assert.equal((await lancer(dossierId, "assureur-inconnu")).error.status, "NOT_FOUND");
+
+    // quand
+    await lancer(dossierId, DEMO);
+
+    // alors
+    assert.equal((await job(dossierId, DEMO)).autoSubmit, false);
   });
 
-  it("clic final automatique : seulement si le catalogue l’autorise ET que le cabinet l’a activé", async () => {
-    const DEMO = "assureur-horizon-local"; // autoSubmitAllowed: true au catalogue (démo locale)
-    const cabinetRef = db.doc(`ci_cabinets/${cabinetId}`);
-    try {
-      const notEnabled = await newDossier();
-      await lancer(notEnabled, DEMO);
-      assert.equal((await job(notEnabled, DEMO)).autoSubmit, false);
+  describe("étant donné un cabinet qui a activé le clic final automatique", () => {
+    let dossierId;
 
-      await cabinetRef.update({ autoSubmitInsurers: ["allianz", DEMO] });
-      const enabled = await newDossier();
-      await lancer(enabled, DEMO);
-      await lancer(enabled, "allianz"); // activé par le cabinet, mais pas autorisé par le catalogue
-      assert.equal((await job(enabled, DEMO)).autoSubmit, true);
-      assert.equal((await job(enabled, "allianz")).autoSubmit, false);
-    } finally {
-      await cabinetRef.update({ autoSubmitInsurers: [] });
-    }
+    before(async () => {
+      await db.doc(`ci_cabinets/${cabinetId}`).update({ autoSubmitInsurers: ["allianz", DEMO] });
+      dossierId = await newDossier();
+    });
+
+    after(async () => {
+      await db.doc(`ci_cabinets/${cabinetId}`).update({ autoSubmitInsurers: [] });
+    });
+
+    it("doit autoriser le clic final automatique quand le catalogue l’autorise aussi", async () => {
+      // quand
+      await lancer(dossierId, DEMO);
+
+      // alors
+      assert.equal((await job(dossierId, DEMO)).autoSubmit, true);
+    });
+
+    it("doit ne pas autoriser le clic final automatique quand le catalogue ne l’autorise pas", async () => {
+      // quand
+      await lancer(dossierId, "allianz");
+
+      // alors
+      assert.equal((await job(dossierId, "allianz")).autoSubmit, false);
+    });
   });
 
-  it("relance un job en échec : nouvelle tentative, erreur effacée", async () => {
+  it("doit relancer un job en échec : nouvelle tentative, erreur effacée", async () => {
+    // étant donné
     const dossierId = await newDossier();
     await lancer(dossierId);
     await db
       .doc(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}/ci_quoteJobs/allianz`)
       .update({ status: "failed", error: "Page inconnue" });
+
+    // quand
     const { data } = await lancer(dossierId);
+
+    // alors
     assert.equal(data.attempts, 2);
     const relaunched = await job(dossierId);
     assert.equal(relaunched.status, "requested");
@@ -142,46 +198,73 @@ describe("Lancer une tarification", () => {
 });
 
 describe("Champs manquants", () => {
-  let dossierId;
-  const completer = answers => call("tarification-completer", token, { dossierId, insurerId: "allianz", answers });
+  // Les tests s'enchaînent sur le même job : les refus le laissent en attente, les réponses acceptées le font avancer.
+  describe("étant donné un job qui attend la profession et la date d'achat", () => {
+    let dossierId;
+    const completer = answers => call("tarification-completer", token, { dossierId, insurerId: "allianz", answers });
 
-  before(async () => {
-    dossierId = await newDossier();
-    await lancer(dossierId);
-    await db.doc(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}/ci_quoteJobs/allianz`).update({
-      status: "needs_info",
-      missingFields: [
-        { canonicalPath: "driver.profession", label: "Profession", type: "text" },
-        { canonicalPath: "vehicle.purchaseDate", label: "Date d'achat", type: "date" },
-      ],
+    before(async () => {
+      dossierId = await newDossier();
+      await lancer(dossierId);
+      await db.doc(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}/ci_quoteJobs/allianz`).update({
+        status: "needs_info",
+        missingFields: [
+          { canonicalPath: "driver.profession", label: "Profession", type: "text" },
+          { canonicalPath: "vehicle.purchaseDate", label: "Date d'achat", type: "date" },
+        ],
+      });
     });
-  });
 
-  it("refuse un champ non demandé, une valeur invalide ou une réponse incomplète", async () => {
-    assert.equal((await completer({ "driver.phone": "0600000000" })).error.status, "INVALID_ARGUMENT");
-    assert.equal(
-      (await completer({ "driver.profession": "Infirmière", "vehicle.purchaseDate": "hier" })).error.status,
-      "INVALID_ARGUMENT",
-    );
-    assert.equal((await completer({ "driver.profession": "Infirmière" })).error.details.reason, "incomplete");
-  });
+    it("doit refuser un champ non demandé", async () => {
+      // quand
+      const { error } = await completer({ "driver.phone": "0600000000" });
 
-  it("enregistre les réponses dans le dossier et met à jour quoteData (signal de reprise pour l’extension)", async () => {
-    const { data } = await completer({ "driver.profession": "Infirmière", "vehicle.purchaseDate": "2020-02-01" });
-    assert.equal(data.success, true);
-    assert.equal((await dossier(dossierId)).data["driver.profession"], "Infirmière");
-    const updated = await job(dossierId);
-    assert.equal(updated.quoteData["driver.profession"], "Infirmière");
-    assert.equal(updated.quoteData["vehicle.purchaseDate"], "2020-02-01");
-    assert.deepEqual(updated.missingFields, []);
-    assert.ok((await eventTypes(dossierId)).includes("pricing_completed"));
-  });
+      // alors
+      assert.equal(error.status, "INVALID_ARGUMENT");
+    });
 
-  it("refuse quand le job n’attend plus d’informations", async () => {
-    await db
-      .doc(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}/ci_quoteJobs/allianz`)
-      .update({ status: "filling" });
-    assert.equal((await completer({ "driver.profession": "Infirmière" })).error.details.reason, "not_waiting_info");
+    it("doit refuser une valeur invalide", async () => {
+      // quand
+      const { error } = await completer({ "driver.profession": "Infirmière", "vehicle.purchaseDate": "hier" });
+
+      // alors
+      assert.equal(error.status, "INVALID_ARGUMENT");
+    });
+
+    it("doit refuser une réponse incomplète", async () => {
+      // quand
+      const { error } = await completer({ "driver.profession": "Infirmière" });
+
+      // alors
+      assert.equal(error.details.reason, "incomplete");
+    });
+
+    it("doit enregistrer les réponses dans le dossier et mettre à jour quoteData (signal de reprise pour l’extension)", async () => {
+      // quand
+      const { data } = await completer({ "driver.profession": "Infirmière", "vehicle.purchaseDate": "2020-02-01" });
+
+      // alors
+      assert.equal(data.success, true);
+      assert.equal((await dossier(dossierId)).data["driver.profession"], "Infirmière");
+      const updated = await job(dossierId);
+      assert.equal(updated.quoteData["driver.profession"], "Infirmière");
+      assert.equal(updated.quoteData["vehicle.purchaseDate"], "2020-02-01");
+      assert.deepEqual(updated.missingFields, []);
+      assert.ok((await eventTypes(dossierId)).includes("pricing_completed"));
+    });
+
+    it("doit refuser les réponses quand le job n’attend plus d’informations", async () => {
+      // étant donné
+      await db
+        .doc(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}/ci_quoteJobs/allianz`)
+        .update({ status: "filling" });
+
+      // quand
+      const { error } = await completer({ "driver.profession": "Infirmière" });
+
+      // alors
+      assert.equal(error.details.reason, "not_waiting_info");
+    });
   });
 });
 
@@ -194,37 +277,67 @@ describe("Saisie manuelle d’une offre", () => {
       ...(document ? { document } : {}),
     });
 
-  it("refuse sans besoin validé, sans prime ou avec une garantie inconnue", async () => {
+  it("doit refuser l’offre quand le besoin n’est pas validé", async () => {
+    // étant donné
     const draft = await newDossier({ validated: false });
-    assert.equal((await saisir(draft, manualOffer())).error.details.reason, "need_not_validated");
-    const dossierId = await newDossier();
-    assert.equal((await saisir(dossierId, manualOffer({ premiumAnnual: null }))).error.status, "INVALID_ARGUMENT");
-    assert.equal(
-      (
-        await saisir(
-          dossierId,
-          manualOffer({ guarantees: [{ code: "XYZ", included: true, limit: null, deductible: null }] }),
-        )
-      ).error.status,
-      "INVALID_ARGUMENT",
-    );
+
+    // quand
+    const { error } = await saisir(draft, manualOffer());
+
+    // alors
+    assert.equal(error.details.reason, "need_not_validated");
   });
 
-  it("refuse un devis rangé hors du dossier", async () => {
+  it("doit refuser une offre sans prime", async () => {
+    // étant donné
+    const dossierId = await newDossier();
+
+    // quand
+    const { error } = await saisir(dossierId, manualOffer({ premiumAnnual: null }));
+
+    // alors
+    assert.equal(error.status, "INVALID_ARGUMENT");
+  });
+
+  it("doit refuser une offre avec une garantie inconnue", async () => {
+    // étant donné
+    const dossierId = await newDossier();
+
+    // quand
+    const { error } = await saisir(
+      dossierId,
+      manualOffer({ guarantees: [{ code: "XYZ", included: true, limit: null, deductible: null }] }),
+    );
+
+    // alors
+    assert.equal(error.status, "INVALID_ARGUMENT");
+  });
+
+  it("doit refuser un devis rangé hors du dossier", async () => {
+    // étant donné
     const dossierId = await newDossier();
     const document = { storagePath: `cabinets/autre/dossiers/${dossierId}/devis/devis.pdf`, fileName: "devis.pdf" };
-    assert.equal((await saisir(dossierId, manualOffer(), document)).error.status, "INVALID_ARGUMENT");
+
+    // quand
+    const { error } = await saisir(dossierId, manualOffer(), document);
+
+    // alors
+    assert.equal(error.status, "INVALID_ARGUMENT");
   });
 
-  it("écrit l’offre « manual » nettoyée, le devis joint, et marque le job en tarif obtenu", async () => {
+  it("doit écrire l’offre « manual » nettoyée et le devis joint, et marquer le job en tarif obtenu", async () => {
+    // étant donné
     const dossierId = await newDossier();
     await lancer(dossierId, "april");
     await db
       .doc(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}/ci_quoteJobs/april`)
       .update({ status: "failed", error: "Extranet indisponible" });
-
     const storagePath = `cabinets/${cabinetId}/dossiers/${dossierId}/devis/april-1.pdf`;
+
+    // quand
     const { data } = await saisir(dossierId, manualOffer(), { storagePath, fileName: "devis B.pdf" });
+
+    // alors
     assert.ok(data.documentId);
 
     const saved = await offer(dossierId, "april");
@@ -244,9 +357,14 @@ describe("Saisie manuelle d’une offre", () => {
     assert.ok((await eventTypes(dossierId)).includes("offer_entered"));
   });
 
-  it("sans job lancé : passe le dossier en tarification", async () => {
+  it("doit passer le dossier en tarification quand aucun job n’a été lancé", async () => {
+    // étant donné
     const dossierId = await newDossier();
+
+    // quand
     const { data } = await saisir(dossierId, manualOffer({ premiumAnnual: null, premiumMonthly: 55 }));
+
+    // alors
     assert.equal(data.dossierStatus, "tarification");
     assert.equal(await job(dossierId, "april"), undefined);
   });
@@ -258,75 +376,114 @@ describe("Annulation, données modifiées, corbeille", () => {
   const offerRef = (dossierId, insurerId = "april") =>
     db.doc(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}/ci_offers/${insurerId}`);
 
-  it("annule un job bloqué (tout membre), puis la relance reste possible", async () => {
-    const dossierId = await newDossier();
-    await lancer(dossierId);
-    assert.deepEqual((await call("tarification-annuler", token, { dossierId, insurerId: "allianz" })).data, {
-      status: "cancelled",
+  describe("étant donné une tarification lancée chez Allianz", () => {
+    let dossierId;
+
+    beforeEach(async () => {
+      dossierId = await newDossier();
+      await lancer(dossierId);
     });
-    assert.equal((await job(dossierId)).status, "cancelled");
-    assert.ok((await eventTypes(dossierId)).includes("pricing_cancelled"));
-    assert.equal(
-      (await call("tarification-annuler", token, { dossierId, insurerId: "allianz" })).error.details.reason,
-      "job_not_active",
-    );
-    assert.equal((await lancer(dossierId)).data.attempts, 2);
+
+    it("doit annuler un job bloqué (tout membre) une seule fois, puis permettre la relance", async () => {
+      // quand
+      const cancelled = await call("tarification-annuler", token, { dossierId, insurerId: "allianz" });
+
+      // alors
+      assert.deepEqual(cancelled.data, { status: "cancelled" });
+      assert.equal((await job(dossierId)).status, "cancelled");
+      assert.ok((await eventTypes(dossierId)).includes("pricing_cancelled"));
+
+      // quand
+      const repeated = await call("tarification-annuler", token, { dossierId, insurerId: "allianz" });
+
+      // alors
+      assert.equal(repeated.error.details.reason, "job_not_active");
+
+      // quand
+      const relaunched = await lancer(dossierId);
+
+      // alors
+      assert.equal(relaunched.data.attempts, 2);
+    });
+
+    it("doit rendre périmées les offres déjà obtenues, et refuser de les retenir, quand une réponse modifie une donnée connue", async () => {
+      // étant donné
+      await offerRef(dossierId).set({
+        source: "auto",
+        premiumAnnual: 500,
+        guarantees: [],
+        exclusions: [],
+        deductibles: {},
+      });
+      await jobRef(dossierId).update({
+        status: "needs_info",
+        missingFields: [{ canonicalPath: "vehicle.registration", label: "Immatriculation", type: "text" }],
+      });
+
+      // quand
+      await call("tarification-completer", token, {
+        dossierId,
+        insurerId: "allianz",
+        answers: { "vehicle.registration": "ZZ-999-ZZ" },
+      });
+
+      // alors
+      assert.equal((await offer(dossierId, "april")).stale, true);
+      assert.ok((await eventTypes(dossierId)).includes("offers_stale"));
+
+      // quand
+      const decision = await call("dossiers-decider", token, {
+        dossierId,
+        insurerId: "april",
+        justification: "Meilleur rapport garanties / prix",
+      });
+
+      // alors
+      assert.equal(decision.error?.details?.reason, "offer_stale");
+    });
+
+    it("doit annuler les jobs en cours quand le dossier est classé sans suite", async () => {
+      // quand
+      const { data } = await call("dossiers-classerSansSuite", token, { dossierId, motif: "Le client a renoncé" });
+
+      // alors
+      assert.deepEqual(data, { status: "sans_suite", cancelledJobs: 1 });
+      assert.equal((await job(dossierId)).status, "cancelled");
+    });
+
+    it("doit annuler les jobs en cours quand le dossier va à la corbeille", async () => {
+      // quand
+      await call("corbeille-supprimer", token, { kind: "dossier", id: dossierId });
+
+      // alors
+      assert.equal((await job(dossierId)).status, "cancelled");
+    });
+
+    it("doit refuser de supprimer définitivement un dossier déjà proposé au client", async () => {
+      // étant donné
+      await call("corbeille-supprimer", token, { kind: "dossier", id: dossierId });
+      await db.doc(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}`).update({ status: "proposition_envoyee" });
+
+      // quand
+      const refused = await call("corbeille-supprimerDefinitivement", token, { kind: "dossier", id: dossierId });
+
+      // alors
+      assert.equal(refused.error?.details?.reason, "dossier_protected");
+    });
   });
 
-  it("une réponse qui modifie une donnée connue rend les offres déjà obtenues périmées", async () => {
-    const dossierId = await newDossier();
-    await lancer(dossierId);
-    await offerRef(dossierId).set({
-      source: "auto",
-      premiumAnnual: 500,
-      guarantees: [],
-      exclusions: [],
-      deductibles: {},
-    });
-    await jobRef(dossierId).update({
-      status: "needs_info",
-      missingFields: [{ canonicalPath: "vehicle.registration", label: "Immatriculation", type: "text" }],
-    });
-    await call("tarification-completer", token, {
-      dossierId,
-      insurerId: "allianz",
-      answers: { "vehicle.registration": "ZZ-999-ZZ" },
-    });
-    assert.equal((await offer(dossierId, "april")).stale, true);
-    assert.ok((await eventTypes(dossierId)).includes("offers_stale"));
-    const decision = await call("dossiers-decider", token, {
-      dossierId,
-      insurerId: "april",
-      justification: "Meilleur rapport garanties / prix",
-    });
-    assert.equal(decision.error?.details?.reason, "offer_stale");
-  });
-
-  it("classer sans suite annule les jobs en cours", async () => {
-    const dossierId = await newDossier();
-    await lancer(dossierId);
-    const { data } = await call("dossiers-classerSansSuite", token, { dossierId, motif: "Le client a renoncé" });
-    assert.deepEqual(data, { status: "sans_suite", cancelledJobs: 1 });
-    assert.equal((await job(dossierId)).status, "cancelled");
-  });
-
-  it("la corbeille annule les jobs en cours ; un dossier proposé ne se supprime jamais définitivement", async () => {
-    const dossierId = await newDossier();
-    await lancer(dossierId);
-    await call("corbeille-supprimer", token, { kind: "dossier", id: dossierId });
-    assert.equal((await job(dossierId)).status, "cancelled");
-
-    await db.doc(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}`).update({ status: "proposition_envoyee" });
-    const refused = await call("corbeille-supprimerDefinitivement", token, { kind: "dossier", id: dossierId });
-    assert.equal(refused.error?.details?.reason, "dossier_protected");
-  });
-
-  it("restaure un dossier sans client sans erreur", async () => {
+  it("doit restaurer sans erreur un dossier sans client", async () => {
+    // étant donné
     const dossierId = await newDossier({ validated: false });
     await db
       .doc(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}`)
       .update({ assureId: admin.firestore.FieldValue.delete(), deletedAt: new Date() });
-    assert.deepEqual((await call("corbeille-restaurer", token, { kind: "dossier", id: dossierId })).data, { ok: true });
+
+    // quand
+    const restored = await call("corbeille-restaurer", token, { kind: "dossier", id: dossierId });
+
+    // alors
+    assert.deepEqual(restored.data, { ok: true });
   });
 });
 
@@ -371,70 +528,104 @@ describe("Assureur ajouté pendant la tarification", () => {
     return dossierId;
   }
 
-  it("exige les réponses aux compléments du nouvel assureur, puis fige le questionnaire complété", async () => {
-    const dossierId = await pricingAtA();
-    const before = await dossier(dossierId);
-    const optional = before.questionnaireSnapshot.find(section => section.optional);
-    assert.ok(optional.questions.some(question => question.canonicalPath === PATH));
-    const jobA = await job(dossierId, A);
+  describe("étant donné un dossier en tarification chez A, sans la réponse que B exige", () => {
+    let dossierId;
 
-    const refused = await sauvegarder(dossierId, [A, B]);
-    assert.equal(refused.error.status, "INVALID_ARGUMENT");
-    assert.equal(refused.error.details.reason, "incomplete");
-    assert.deepEqual(refused.error.details.missing, [PATH]);
-    assert.match(refused.error.message, /^Renseignez : .+\.$/);
-    assert.deepEqual((await dossier(dossierId)).insurerIds, [A]);
+    beforeEach(async () => {
+      dossierId = await pricingAtA();
+    });
 
-    const { data } = await sauvegarder(dossierId, [A, B], { [PATH]: "cadre" });
-    assert.equal(data.status, "tarification");
-    const after = await dossier(dossierId);
-    assert.deepEqual(after.insurerIds, [A, B]);
-    assert.equal(after.data[PATH], "cadre");
-    const asked = after.questionnaireSnapshot
-      .filter(section => !section.optional)
-      .flatMap(section => section.questions)
-      .find(question => question.canonicalPath === PATH);
-    assert.equal(asked?.required, true);
-    assert.ok(
-      !after.questionnaireSnapshot
-        .filter(section => section.optional)
-        .some(section => section.questions.some(question => question.canonicalPath === PATH)),
-    );
-    const events = (await db.collection(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}/ci_events`).get()).docs;
-    const added = events.filter(event => event.get("type") === "insurers_added");
-    assert.equal(added.length, 1);
-    assert.deepEqual(added[0].get("data"), { insurers: [B], questions: 1 });
-    // Tarification en cours chez A : intacte (première réponse à une question ajoutée).
-    assert.deepEqual(await job(dossierId, A), jobA);
-    assert.ok(!(await eventTypes(dossierId)).includes("offers_stale"));
+    it("doit exiger les réponses aux compléments du nouvel assureur, puis figer le questionnaire complété", async () => {
+      // étant donné
+      const before = await dossier(dossierId);
+      const optional = before.questionnaireSnapshot.find(section => section.optional);
+      assert.ok(optional.questions.some(question => question.canonicalPath === PATH));
+      const jobA = await job(dossierId, A);
 
-    // Lancer chez B : le job part avec le questionnaire complété.
-    assert.ok((await lancer(dossierId, B)).data);
-    const jobB = await job(dossierId, B);
-    assert.ok(jobB.productPaths.includes(PATH));
-    assert.equal(jobB.quoteData[PATH], "cadre");
-  });
+      // quand
+      const refused = await sauvegarder(dossierId, [A, B]);
 
-  it("refuse de retirer un assureur choisi ; une liste identique ne change rien", async () => {
-    const dossierId = await pricingAtA();
-    const removed = await sauvegarder(dossierId, [B]);
-    assert.equal(removed.error.status, "FAILED_PRECONDITION");
-    assert.equal(removed.error.details.reason, "pricing_remove");
+      // alors
+      assert.equal(refused.error.status, "INVALID_ARGUMENT");
+      assert.equal(refused.error.details.reason, "incomplete");
+      assert.deepEqual(refused.error.details.missing, [PATH]);
+      assert.match(refused.error.message, /^Renseignez : .+\.$/);
+      assert.deepEqual((await dossier(dossierId)).insurerIds, [A]);
 
-    const before = await dossier(dossierId);
-    assert.ok((await sauvegarder(dossierId, [A])).data);
-    const after = await dossier(dossierId);
-    assert.deepEqual(after.insurerIds, [A]);
-    assert.deepEqual(after.questionnaireSnapshot, before.questionnaireSnapshot);
-    assert.ok(!(await eventTypes(dossierId)).includes("insurers_added"));
+      // quand
+      const { data } = await sauvegarder(dossierId, [A, B], { [PATH]: "cadre" });
 
-    const unknown = await sauvegarder(dossierId, [A, "assureur-inconnu"]);
-    assert.equal(unknown.error.details.reason, "insurer_not_available");
+      // alors
+      assert.equal(data.status, "tarification");
+      const after = await dossier(dossierId);
+      assert.deepEqual(after.insurerIds, [A, B]);
+      assert.equal(after.data[PATH], "cadre");
+      const asked = after.questionnaireSnapshot
+        .filter(section => !section.optional)
+        .flatMap(section => section.questions)
+        .find(question => question.canonicalPath === PATH);
+      assert.equal(asked?.required, true);
+      assert.ok(
+        !after.questionnaireSnapshot
+          .filter(section => section.optional)
+          .some(section => section.questions.some(question => question.canonicalPath === PATH)),
+      );
+      const events = (await db.collection(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}/ci_events`).get()).docs;
+      const added = events.filter(event => event.get("type") === "insurers_added");
+      assert.equal(added.length, 1);
+      assert.deepEqual(added[0].get("data"), { insurers: [B], questions: 1 });
+      // Tarification en cours chez A : intacte (première réponse à une question ajoutée).
+      assert.deepEqual(await job(dossierId, A), jobA);
+      assert.ok(!(await eventTypes(dossierId)).includes("offers_stale"));
+
+      // quand
+      const launchedAtB = await lancer(dossierId, B);
+
+      // alors
+      // Le job part chez B avec le questionnaire complété.
+      assert.ok(launchedAtB.data);
+      const jobB = await job(dossierId, B);
+      assert.ok(jobB.productPaths.includes(PATH));
+      assert.equal(jobB.quoteData[PATH], "cadre");
+    });
+
+    it("doit refuser de retirer un assureur choisi", async () => {
+      // quand
+      const removed = await sauvegarder(dossierId, [B]);
+
+      // alors
+      assert.equal(removed.error.status, "FAILED_PRECONDITION");
+      assert.equal(removed.error.details.reason, "pricing_remove");
+    });
+
+    it("doit ne rien changer quand la liste des assureurs est identique", async () => {
+      // étant donné
+      const before = await dossier(dossierId);
+
+      // quand
+      const result = await sauvegarder(dossierId, [A]);
+
+      // alors
+      assert.ok(result.data);
+      const after = await dossier(dossierId);
+      assert.deepEqual(after.insurerIds, [A]);
+      assert.deepEqual(after.questionnaireSnapshot, before.questionnaireSnapshot);
+      assert.ok(!(await eventTypes(dossierId)).includes("insurers_added"));
+    });
+
+    it("doit refuser d’ajouter un assureur inconnu", async () => {
+      // quand
+      const unknown = await sauvegarder(dossierId, [A, "assureur-inconnu"]);
+
+      // alors
+      assert.equal(unknown.error.details.reason, "insurer_not_available");
+    });
   });
 });
 
 describe("Fiabilité des extranets (fiabilite-extranets)", () => {
-  it("bilan par assureur des tarifications lancées ci-dessus, avec les incidents de l’extension", async () => {
+  it("doit donner le bilan par assureur des tarifications lancées ci-dessus, avec les incidents de l’extension", async () => {
+    // étant donné
     await db.collection("ci_extensionReports").add({
       insurerId: "allianz",
       origin: "https://extranet.allianz.fr",
@@ -442,7 +633,11 @@ describe("Fiabilité des extranets (fiabilite-extranets)", () => {
       issue: "premium_not_found",
       at: admin.firestore.FieldValue.serverTimestamp(),
     });
+
+    // quand
     const { data } = await call("fiabilite-extranets", token, { days: 7 });
+
+    // alors
     assert.equal(data.periodDays, 7);
     assert.equal(data.truncated, false);
     assert.ok(data.dossiersRead > 0);
@@ -455,11 +650,16 @@ describe("Fiabilité des extranets (fiabilite-extranets)", () => {
     assert.ok(april.capturedManual >= 1, "offre saisie à la main plus haut");
   });
 
-  it("refuse une période hors 7, 30 ou 90 jours", async () => {
-    assert.equal((await call("fiabilite-extranets", token, { days: 14 })).error.status, "INVALID_ARGUMENT");
+  it("doit refuser une période hors 7, 30 ou 90 jours", async () => {
+    // quand
+    const { error } = await call("fiabilite-extranets", token, { days: 14 });
+
+    // alors
+    assert.equal(error.status, "INVALID_ARGUMENT");
   });
 
-  it("réservé aux admins du cabinet", async () => {
+  it("doit refuser le bilan à un courtier : il est réservé aux admins du cabinet", async () => {
+    // étant donné
     const courtier = await admin.auth().createUser({ email: "courtier-fiabilite@test.fr", password: PASSWORD });
     await db
       .doc(`ci_cabinets/${cabinetId}/ci_members/${courtier.uid}`)
@@ -467,7 +667,11 @@ describe("Fiabilité des extranets (fiabilite-extranets)", () => {
     await setCabinetClaims(courtier.uid, cabinetId, "courtier");
     const courtierToken = await signIn("courtier-fiabilite@test.fr");
     await ouvrir(courtierToken, DEVICE_A);
+
+    // quand
     const { error } = await call("fiabilite-extranets", courtierToken, { days: 30 });
+
+    // alors
     assert.equal(error.status, "PERMISSION_DENIED");
   });
 });

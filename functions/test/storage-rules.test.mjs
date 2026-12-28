@@ -54,33 +54,62 @@ beforeEach(async () => {
 
 after(async () => env.cleanup());
 
+// clearStorage ne vide que la racine du bucket : un fichier envoyé reste là pour les tests suivants, et un devis ou un
+// document ne se remplace pas. Chaque test envoie donc ses fichiers sous des noms à lui.
+
 describe("Devis joint à une offre (E9-5)", () => {
-  it("un membre du cabinet envoie un devis PDF, JPG ou PNG, et le relit", async () => {
+  it("doit laisser un membre du cabinet envoyer un devis PDF, JPG ou PNG, et le relire", async () => {
+    // étant donné
     const storage = storageOf("courtier-a");
+
+    // alors
     await assertSucceeds(upload(storage, `${DEVIS}/assureur-a-1.pdf`, pdf()));
     await assertSucceeds(upload(storage, `${DEVIS}/assureur-a-2.jpg`, file(10, "image/jpeg")));
     await assertSucceeds(upload(storage, `${DEVIS}/assureur-a-3.png`, file(10, "image/png")));
     await assertSucceeds(getBytes(ref(storage, `${DEVIS}/assureur-a-1.pdf`)));
   });
 
-  it("refuse un autre type de fichier, plus de 10 Mo, ou un nom de fichier douteux", async () => {
+  it("doit refuser un autre type de fichier", async () => {
+    // étant donné
     const storage = storageOf("courtier-a");
+
+    // alors
     await assertFails(upload(storage, `${DEVIS}/script.html`, file(10, "text/html")));
     await assertFails(upload(storage, `${DEVIS}/devis.exe`, file(10, "application/octet-stream")));
+  });
+
+  it("doit refuser un fichier de plus de 10 Mo", async () => {
+    // étant donné
+    const storage = storageOf("courtier-a");
+
+    // alors
     await assertFails(upload(storage, `${DEVIS}/gros.pdf`, pdf(10 * 1024 * 1024 + 1)));
+  });
+
+  it("doit refuser un nom de fichier douteux", async () => {
+    // étant donné
+    const storage = storageOf("courtier-a");
+
+    // alors
     await assertFails(upload(storage, `${DEVIS}/.cache.pdf`, pdf()));
     await assertFails(upload(storage, `${DEVIS}/mon devis.pdf`, pdf()));
   });
 
-  it("un devis envoyé n’est ni remplacé ni supprimé", async () => {
+  it("doit refuser de remplacer ou de supprimer un devis envoyé", async () => {
+    // étant donné
     const storage = storageOf("courtier-a");
     await assertSucceeds(upload(storage, `${DEVIS}/remplace-1.pdf`, pdf()));
+
+    // alors
     await assertFails(upload(storage, `${DEVIS}/remplace-1.pdf`, pdf(2048)));
     await assertFails(deleteObject(ref(storage, `${DEVIS}/remplace-1.pdf`)));
   });
 
-  it("un autre cabinet, ou un autre appareil du même compte, n'y a pas accès", async () => {
+  it("doit en refuser l'accès à un autre cabinet, et à un autre appareil du même compte", async () => {
+    // étant donné
     await assertSucceeds(upload(storageOf("courtier-a"), `${DEVIS}/isole-1.pdf`, pdf()));
+
+    // alors
     await assertFails(getBytes(ref(storageOf("courtier-b"), `${DEVIS}/isole-1.pdf`)));
     await assertFails(upload(storageOf("courtier-b"), `${DEVIS}/intrus.pdf`, pdf()));
     await assertFails(getBytes(ref(storageOf("courtier-a", 1_790_009_999), `${DEVIS}/isole-1.pdf`)));
@@ -88,36 +117,66 @@ describe("Devis joint à une offre (E9-5)", () => {
 });
 
 describe("Logo du cabinet", () => {
-  it("seul un admin le change, avec une image de moins de 2 Mo", async () => {
+  it("doit laisser un admin envoyer une image de moins de 2 Mo", async () => {
+    // alors
     await assertSucceeds(upload(storageOf("admin-a"), "cabinets/A/logo/logo", file(100, "image/png")));
+  });
+
+  it("doit refuser à l'admin un fichier qui n'est pas une image, ou une image de 2 Mo", async () => {
+    // alors
     await assertFails(upload(storageOf("admin-a"), "cabinets/A/logo/logo", file(100, "application/pdf")));
     await assertFails(upload(storageOf("admin-a"), "cabinets/A/logo/logo", file(2 * 1024 * 1024, "image/png")));
   });
 
-  it("un courtier ne peut pas le remplacer (la règle générale ne contourne plus celle du logo)", async () => {
+  it("doit laisser un courtier le lire, mais pas le remplacer (la règle générale ne contourne plus celle du logo)", async () => {
+    // étant donné
     await assertSucceeds(upload(storageOf("admin-a"), "cabinets/A/logo/logo", file(100, "image/png")));
+
+    // alors
     await assertFails(upload(storageOf("courtier-a"), "cabinets/A/logo/logo", file(100, "image/png")));
     await assertSucceeds(getBytes(ref(storageOf("courtier-a"), "cabinets/A/logo/logo")));
   });
 });
 
 describe("Autres fichiers du cabinet", () => {
-  it("les documents des dossiers (E12) : PDF/JPG/PNG de 10 Mo maximum, nom simple, création seule, membres du cabinet", async () => {
-    const DOCS = "cabinets/A/dossiers/d1/documents";
+  /** Documents des dossiers (E12) : PDF/JPG/PNG de 10 Mo maximum, nom simple, création seule, membres du cabinet. */
+  const DOCS = "cabinets/A/dossiers/d1/documents";
+
+  it("doit laisser un membre envoyer un document de dossier PDF ou JPG, et le relire", async () => {
+    // alors
     await assertSucceeds(upload(storageOf("courtier-a"), `${DOCS}/carte-grise.pdf`, pdf()));
     await assertSucceeds(upload(storageOf("courtier-a"), `${DOCS}/permis.jpg`, file(100, "image/jpeg")));
     await assertSucceeds(getBytes(ref(storageOf("courtier-a"), `${DOCS}/carte-grise.pdf`)));
-    await assertFails(getBytes(ref(storageOf("courtier-b"), `${DOCS}/carte-grise.pdf`)));
+  });
+
+  it("doit refuser à un autre cabinet de lire ou d'envoyer un document de dossier", async () => {
+    // étant donné
+    await assertSucceeds(upload(storageOf("courtier-a"), `${DOCS}/isole-1.pdf`, pdf()));
+
+    // alors
+    await assertFails(getBytes(ref(storageOf("courtier-b"), `${DOCS}/isole-1.pdf`)));
     await assertFails(upload(storageOf("courtier-b"), `${DOCS}/autre.pdf`, pdf()));
-    await assertFails(upload(storageOf("courtier-a"), `${DOCS}/carte-grise.pdf`, pdf()));
-    await assertFails(deleteObject(ref(storageOf("courtier-a"), `${DOCS}/carte-grise.pdf`)));
+  });
+
+  it("doit refuser de remplacer ou de supprimer un document de dossier envoyé", async () => {
+    // étant donné
+    await assertSucceeds(upload(storageOf("courtier-a"), `${DOCS}/remplace-1.pdf`, pdf()));
+
+    // alors
+    await assertFails(upload(storageOf("courtier-a"), `${DOCS}/remplace-1.pdf`, pdf()));
+    await assertFails(deleteObject(ref(storageOf("courtier-a"), `${DOCS}/remplace-1.pdf`)));
+  });
+
+  it("doit refuser un document de dossier d'un autre type, de plus de 10 Mo, au nom douteux ou dans un sous-dossier", async () => {
+    // alors
     await assertFails(upload(storageOf("courtier-a"), `${DOCS}/script.html`, file(100, "text/html")));
     await assertFails(upload(storageOf("courtier-a"), `${DOCS}/gros.pdf`, pdf(10 * 1024 * 1024 + 1)));
     await assertFails(upload(storageOf("courtier-a"), `${DOCS}/.cache`, pdf()));
     await assertFails(upload(storageOf("courtier-a"), `${DOCS}/sous/dossier.pdf`, pdf()));
   });
 
-  it("tout autre emplacement est refusé, même à un admin du cabinet", async () => {
+  it("doit refuser tout autre emplacement, même à un admin du cabinet", async () => {
+    // alors
     await assertFails(upload(storageOf("admin-a"), "cabinets/A/divers/fichier.pdf", pdf()));
     await assertFails(upload(storageOf("admin-a"), "cabinets/A/dossiers/d1/fichier.pdf", pdf()));
   });

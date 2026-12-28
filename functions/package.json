@@ -34,7 +34,8 @@
     "ops:reset-device": "tsc && node lib/ops/reset-device.js",
     "ops:extension-report": "tsc && node lib/ops/extension-report.js",
     "ops:discovered-questions": "tsc && node lib/ops/discovered-questions.js",
-    "ops:reindex-elastic": "tsc && node lib/ops/reindex-elastic.js"
+    "ops:reindex-elastic": "tsc && node lib/ops/reindex-elastic.js",
+    "emulators:e2e": "node scripts/emulators-e2e.mjs"
   },
   "dependencies": {
     "@elastic/elasticsearch": "^9.4.2",

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, Timestamp, updateDoc } from "firebase/firestore";
+import { deleteDoc, deleteField, doc, getDoc, serverTimestamp, setDoc, Timestamp, updateDoc } from "firebase/firestore";
 
 const rulesPath = process.env.RULES_PATH
   ? path.resolve(process.env.RULES_PATH)
@@ -73,74 +73,95 @@ after(async () => {
 });
 
 describe("Isolation des cabinets", () => {
-  it("un membre lit son cabinet et ses dossiers", async () => {
+  it("doit laisser un membre lire son cabinet et ses dossiers", async () => {
+    // alors
     await assertSucceeds(getDoc(doc(courtierA(), "ci_cabinets/A")));
     await assertSucceeds(getDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1")));
   });
 
-  it("le cabinet A ne peut rien lire du cabinet B", async () => {
+  it("doit ne rien laisser lire du cabinet B à un membre du cabinet A", async () => {
+    // alors
     await assertFails(getDoc(doc(adminA(), "ci_cabinets/B")));
     await assertFails(getDoc(doc(adminA(), "ci_cabinets/B/ci_dossiers/d1")));
     await assertFails(getDoc(doc(adminA(), "ci_cabinets/B/ci_members/admin-b")));
     await assertFails(getDoc(doc(adminA(), "ci_cabinets/B/ci_dossiers/d1/ci_events/e1")));
   });
 
-  it("le cabinet A ne peut rien écrire dans le cabinet B", async () => {
+  it("doit ne rien laisser écrire dans le cabinet B à un membre du cabinet A", async () => {
+    // alors
     await assertFails(setDoc(doc(adminA(), "ci_cabinets/B/ci_dossiers/d2"), { status: "brouillon" }));
     await assertFails(updateDoc(doc(adminA(), "ci_cabinets/B"), { name: "Piraté" }));
   });
 
-  it("un compte sans cabinet ne lit aucun cabinet", async () => {
+  it("doit ne laisser lire aucun cabinet à un compte sans cabinet", async () => {
+    // alors
     await assertFails(getDoc(doc(noCabinet(), "ci_cabinets/A")));
     await assertFails(getDoc(doc(noCabinet(), "ci_cabinets/A/ci_dossiers/d1")));
   });
 
-  it("les claims génériques d'une autre application ne donnent aucun droit", async () => {
+  it("doit ne donner aucun droit aux claims génériques d'une autre application", async () => {
+    // alors
     await assertFails(getDoc(doc(otherAppAdmin(), "ci_cabinets/A")));
     await assertFails(setDoc(doc(otherAppAdmin(), "ci_products/auto"), { name: "Piraté" }));
   });
 
-  it("un visiteur non connecté ne lit rien", async () => {
+  it("doit ne rien laisser lire à un visiteur non connecté", async () => {
+    // alors
     await assertFails(getDoc(doc(anonymous(), "ci_cabinets/A")));
     await assertFails(getDoc(doc(anonymous(), "ci_products/auto")));
   });
 });
 
 describe("Un seul appareil par utilisateur", () => {
-  it("un deuxième appareil, avec le bon compte et les mêmes claims, n'a accès à rien", async () => {
+  it("doit refuser tout accès à un deuxième appareil, même avec le bon compte et les mêmes claims", async () => {
+    // étant donné
     const autreAppareil = as("courtier-a", OTHER_DEVICE_AUTH_TIME);
+
+    // alors
     await assertFails(getDoc(doc(autreAppareil, "ci_cabinets/A")));
     await assertFails(getDoc(doc(autreAppareil, "ci_cabinets/A/ci_dossiers/d1")));
     await assertFails(setDoc(doc(autreAppareil, "ci_cabinets/A/ci_dossiers/d2"), { status: "brouillon" }));
   });
 
-  it("un compte dont la session a été fermée n'a plus accès", async () => {
+  it("doit retirer l'accès à un membre quand sa session est fermée", async () => {
+    // quand
     await env.withSecurityRulesDisabled(async context => {
       await updateDoc(doc(context.firestore(), "ci_cabinets/A/ci_members/courtier-a"), { session: null });
     });
+
+    // alors
     await assertFails(getDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1")));
   });
 
-  it("un membre envoie le signal de vie de sa session", async () => {
+  it("doit accepter le signal de vie qu'un membre envoie pour sa session", async () => {
+    // alors
     await assertSucceeds(
       updateDoc(doc(courtierA(), "ci_cabinets/A/ci_members/courtier-a"), { "session.lastSeen": serverTimestamp() }),
     );
   });
 
-  it("le signal de vie ne permet de modifier ni la session, ni le rôle, ni l'heure", async () => {
+  it("doit refuser que le signal de vie modifie la session, le rôle ou l'heure", async () => {
+    // étant donné
     const me = doc(courtierA(), "ci_cabinets/A/ci_members/courtier-a");
+
+    // alors
     await assertFails(updateDoc(me, { "session.id": "session-pirate" }));
     await assertFails(updateDoc(me, { "session.authTime": OTHER_DEVICE_AUTH_TIME }));
     await assertFails(updateDoc(me, { role: "admin" }));
     await assertFails(updateDoc(me, { "session.lastSeen": Timestamp.fromMillis(Date.now() + 3600_000) }));
   });
 
-  it("un autre appareil ou un collègue ne peut pas entretenir la session d'un membre", async () => {
+  it("doit refuser le signal de vie envoyé depuis un autre appareil du même compte", async () => {
+    // alors
     await assertFails(
       updateDoc(doc(as("courtier-a", OTHER_DEVICE_AUTH_TIME), "ci_cabinets/A/ci_members/courtier-a"), {
         "session.lastSeen": serverTimestamp(),
       }),
     );
+  });
+
+  it("doit refuser qu'un collègue, même admin, entretienne la session d'un membre", async () => {
+    // alors
     await assertFails(
       updateDoc(doc(adminA(), "ci_cabinets/A/ci_members/courtier-a"), { "session.lastSeen": serverTimestamp() }),
     );
@@ -148,16 +169,23 @@ describe("Un seul appareil par utilisateur", () => {
 });
 
 describe("Droits dans un cabinet", () => {
-  it("un courtier ne crée pas un dossier directement (functions dossiers-creer), et ne modifie pas le cabinet", async () => {
+  it("doit refuser qu'un courtier crée un dossier directement (functions dossiers-creer)", async () => {
+    // alors
     await assertFails(setDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d2"), { status: "brouillon" }));
+  });
+
+  it("doit refuser qu'un courtier modifie les informations du cabinet", async () => {
+    // alors
     await assertFails(updateDoc(doc(courtierA(), "ci_cabinets/A"), { name: "Nouveau nom" }));
   });
 
-  it("l'admin modifie les informations de son cabinet", async () => {
+  it("doit laisser l'admin modifier les informations de son cabinet", async () => {
+    // alors
     await assertSucceeds(updateDoc(doc(adminA(), "ci_cabinets/A"), { name: "Nouveau nom", orias: "12345678" }));
   });
 
-  it("l'admin ne peut pas augmenter la limite d'utilisateurs de son offre", async () => {
+  it("doit refuser que l'admin augmente la limite d'utilisateurs de son offre", async () => {
+    // alors
     await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A"), { "limits.maxUtilisateurs": 87 }));
     await assertFails(
       updateDoc(doc(adminA(), "ci_cabinets/A"), { limits: { maxUtilisateurs: 87, resetsAppareilParMois: 2 } }),
@@ -166,38 +194,60 @@ describe("Droits dans un cabinet", () => {
     await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A"), { planId: "illimite" }));
   });
 
-  it("l'admin ne remet pas à zéro son quota de réinitialisations ni son délai de grâce", async () => {
+  it("doit refuser que l'admin remette à zéro son quota de réinitialisations ou son délai de grâce", async () => {
+    // alors
     await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A"), { deviceResets: { month: "2026-10", count: 0 } }));
     await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A"), { graceEndsAt: null }));
   });
 
-  it("l'admin choisit les assureurs et produits actifs de son cabinet, pas le courtier", async () => {
+  it("doit laisser l'admin choisir les assureurs et produits actifs de son cabinet", async () => {
+    // alors
     await assertSucceeds(
       updateDoc(doc(adminA(), "ci_cabinets/A"), { enabledInsurers: ["axa"], enabledProducts: ["auto"] }),
     );
+  });
+
+  it("doit refuser qu'un courtier choisisse les assureurs actifs du cabinet", async () => {
+    // alors
     await assertFails(updateDoc(doc(courtierA(), "ci_cabinets/A"), { enabledInsurers: ["axa"] }));
   });
 
-  it("l'admin choisit les assureurs à clic final automatique (une liste bornée), pas le courtier", async () => {
+  it("doit laisser l'admin choisir les assureurs à clic final automatique", async () => {
+    // alors
     await assertSucceeds(updateDoc(doc(adminA(), "ci_cabinets/A"), { autoSubmitInsurers: ["axa"] }));
+  });
+
+  it("doit refuser des assureurs à clic final automatique qui ne forment pas une liste bornée", async () => {
+    // alors
     await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A"), { autoSubmitInsurers: "axa" }));
     await assertFails(
       updateDoc(doc(adminA(), "ci_cabinets/A"), { autoSubmitInsurers: Array.from({ length: 101 }, (_, i) => `a${i}`) }),
     );
+  });
+
+  it("doit refuser qu'un courtier choisisse les assureurs à clic final automatique", async () => {
+    // alors
     await assertFails(updateDoc(doc(courtierA(), "ci_cabinets/A"), { autoSubmitInsurers: ["axa"] }));
   });
 
-  it("l'admin ne peut ni réactiver son cabinet ni changer son propriétaire", async () => {
+  it("doit refuser que l'admin change l'activation ou le propriétaire de son cabinet", async () => {
+    // alors
     await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A"), { active: false }));
     await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A"), { ownerUid: "quelquun" }));
   });
 
-  it("les membres ne sont jamais créés ni promus depuis le client, même par un admin", async () => {
+  it("doit refuser la création d'un membre depuis le client, même par un admin", async () => {
+    // alors
     await assertFails(setDoc(doc(adminA(), "ci_cabinets/A/ci_members/intrus"), { role: "admin", status: "active" }));
+  });
+
+  it("doit refuser la promotion d'un membre depuis le client, même par un admin", async () => {
+    // alors
     await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A/ci_members/courtier-a"), { role: "admin" }));
   });
 
-  it("un courtier lit jobs et offres mais ne les écrit pas (functions tarification-*), pas plus que les documents (documents-*), pas plus qu'une collection inconnue", async () => {
+  it("doit refuser qu'un courtier écrive un job ou une offre (functions tarification-*)", async () => {
+    // alors
     await assertFails(
       setDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1/ci_quoteJobs/assureur-a"), { status: "requested" }),
     );
@@ -207,19 +257,36 @@ describe("Droits dans un cabinet", () => {
         source: "manual",
       }),
     );
+  });
+
+  it("doit laisser un courtier lire les jobs et les offres", async () => {
+    // alors
     await assertSucceeds(getDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1/ci_quoteJobs/assureur-a")));
     await assertSucceeds(getDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1/ci_offers/assureur-a")));
+  });
+
+  it("doit refuser qu'un courtier écrive un document du dossier (functions documents-*)", async () => {
+    // alors
     await assertFails(
       setDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1/ci_documents/doc1"), { type: "carte_grise" }),
     );
+  });
+
+  it("doit refuser qu'un courtier écrive dans une collection inconnue ou dans les compteurs", async () => {
+    // alors
     await assertFails(setDoc(doc(courtierA(), "ci_cabinets/A/collection-inconnue/x"), { a: 1 }));
     await assertFails(setDoc(doc(courtierA(), "ci_cabinets/A/ci_counters/ci_dossiers"), { value: 999 }));
   });
 
-  it("l'historique d'un dossier est en ajout seul", async () => {
+  it("doit laisser un courtier ajouter une note signée de lui à l'historique d'un dossier", async () => {
+    // alors
     await assertSucceeds(
       setDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1/ci_events/e2"), { type: "note", by: "courtier-a" }),
     );
+  });
+
+  it("doit refuser à l'historique un événement autre qu'une note, ou signé d'un collègue", async () => {
+    // alors
     await assertFails(
       setDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1/ci_events/e3"), {
         type: "status_changed",
@@ -229,35 +296,49 @@ describe("Droits dans un cabinet", () => {
     await assertFails(
       setDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1/ci_events/e4"), { type: "note", by: "admin-a" }),
     );
+  });
+
+  it("doit refuser la modification d'un événement déjà dans l'historique", async () => {
+    // alors
     await assertFails(updateDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1/ci_events/e1"), { type: "modifié" }));
   });
 });
 
 describe("Cabinet désactivé", () => {
-  beforeEach(async () => {
-    await env.withSecurityRulesDisabled(async context => {
-      await updateDoc(doc(context.firestore(), "ci_cabinets/A"), { active: false });
+  describe("étant donné le cabinet A désactivé", () => {
+    beforeEach(async () => {
+      await env.withSecurityRulesDisabled(async context => {
+        await updateDoc(doc(context.firestore(), "ci_cabinets/A"), { active: false });
+      });
     });
-  });
 
-  it("ses membres ne lisent ni n’écrivent plus rien", async () => {
-    await assertFails(getDoc(doc(adminA(), "ci_cabinets/A")));
-    await assertFails(getDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1")));
-    await assertFails(setDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d2"), { status: "brouillon" }));
-  });
+    it("doit ne plus rien laisser lire ni écrire à ses membres", async () => {
+      // alors
+      await assertFails(getDoc(doc(adminA(), "ci_cabinets/A")));
+      await assertFails(getDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1")));
+      await assertFails(setDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d2"), { status: "brouillon" }));
+    });
 
-  it("les autres cabinets ne sont pas affectés", async () => {
-    await assertSucceeds(getDoc(doc(adminB(), "ci_cabinets/B/ci_dossiers/d1")));
+    it("doit garder l'accès des autres cabinets", async () => {
+      // alors
+      await assertSucceeds(getDoc(doc(adminB(), "ci_cabinets/B/ci_dossiers/d1")));
+    });
   });
 });
 
 describe("Catalogue global", () => {
-  it("tout utilisateur connecté le lit, personne ne le modifie depuis le client", async () => {
+  it("doit laisser un utilisateur connecté le lire", async () => {
+    // alors
     await assertSucceeds(getDoc(doc(courtierA(), "ci_products/auto")));
+  });
+
+  it("doit refuser sa modification depuis le client, même par un admin", async () => {
+    // alors
     await assertFails(setDoc(doc(adminA(), "ci_products/auto"), { name: "Modifié" }));
   });
 
-  it("un cabinet n'a plus de catalogue à lui : ni lecture ni écriture d'assureurs ou de produits du cabinet", async () => {
+  it("doit refuser la lecture et l'écriture d'assureurs ou de produits propres au cabinet, qui n'a plus de catalogue à lui", async () => {
+    // alors
     for (const collection of ["ci_insurers", "ci_products"]) {
       await assertFails(getDoc(doc(adminA(), `ci_cabinets/A/${collection}/x`)));
       await assertFails(setDoc(doc(adminA(), `ci_cabinets/A/${collection}/x`), { name: "Ajouté" }));
@@ -266,39 +347,57 @@ describe("Catalogue global", () => {
 });
 
 describe("Offres", () => {
-  it("tout utilisateur connecté lit les offres, personne ne les modifie depuis le client", async () => {
-    await env.withSecurityRulesDisabled(async context => {
-      await setDoc(doc(context.firestore(), "ci_plans/essentiel"), {
-        name: "Essentiel",
-        limits: { maxUtilisateurs: 3, resetsAppareilParMois: 2 },
+  describe("étant donné l'offre Essentiel au catalogue", () => {
+    beforeEach(async () => {
+      await env.withSecurityRulesDisabled(async context => {
+        await setDoc(doc(context.firestore(), "ci_plans/essentiel"), {
+          name: "Essentiel",
+          limits: { maxUtilisateurs: 3, resetsAppareilParMois: 2 },
+        });
       });
     });
-    await assertSucceeds(getDoc(doc(courtierA(), "ci_plans/essentiel")));
-    await assertFails(setDoc(doc(adminA(), "ci_plans/essentiel"), { limits: { maxUtilisateurs: 99 } }));
+
+    it("doit laisser un utilisateur connecté la lire", async () => {
+      // alors
+      await assertSucceeds(getDoc(doc(courtierA(), "ci_plans/essentiel")));
+    });
+
+    it("doit refuser sa modification depuis le client, même par un admin", async () => {
+      // alors
+      await assertFails(setDoc(doc(adminA(), "ci_plans/essentiel"), { limits: { maxUtilisateurs: 99 } }));
+    });
   });
 });
 
 describe("Journal d'audit", () => {
-  beforeEach(async () => {
-    await env.withSecurityRulesDisabled(async context => {
-      await setDoc(doc(context.firestore(), "ci_cabinets/A/ci_auditLog/l1"), {
-        type: "connexion",
-        uid: "courtier-a",
-        by: "courtier-a",
+  describe("étant donné une connexion inscrite au journal du cabinet A", () => {
+    beforeEach(async () => {
+      await env.withSecurityRulesDisabled(async context => {
+        await setDoc(doc(context.firestore(), "ci_cabinets/A/ci_auditLog/l1"), {
+          type: "connexion",
+          uid: "courtier-a",
+          by: "courtier-a",
+        });
       });
     });
-  });
 
-  it("l'admin du cabinet le lit, le courtier et l'autre cabinet non", async () => {
-    await assertSucceeds(getDoc(doc(adminA(), "ci_cabinets/A/ci_auditLog/l1")));
-    await assertFails(getDoc(doc(courtierA(), "ci_cabinets/A/ci_auditLog/l1")));
-    await assertFails(getDoc(doc(adminB(), "ci_cabinets/A/ci_auditLog/l1")));
-  });
+    it("doit laisser l'admin du cabinet la lire", async () => {
+      // alors
+      await assertSucceeds(getDoc(doc(adminA(), "ci_cabinets/A/ci_auditLog/l1")));
+    });
 
-  it("personne ne l'écrit ni ne l'efface depuis le client", async () => {
-    await assertFails(setDoc(doc(adminA(), "ci_cabinets/A/ci_auditLog/l2"), { type: "connexion" }));
-    await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A/ci_auditLog/l1"), { type: "autre" }));
-    await assertFails(deleteDoc(doc(adminA(), "ci_cabinets/A/ci_auditLog/l1")));
+    it("doit en refuser la lecture au courtier et à un autre cabinet", async () => {
+      // alors
+      await assertFails(getDoc(doc(courtierA(), "ci_cabinets/A/ci_auditLog/l1")));
+      await assertFails(getDoc(doc(adminB(), "ci_cabinets/A/ci_auditLog/l1")));
+    });
+
+    it("doit refuser tout ajout, modification ou suppression depuis le client, même par un admin", async () => {
+      // alors
+      await assertFails(setDoc(doc(adminA(), "ci_cabinets/A/ci_auditLog/l2"), { type: "connexion" }));
+      await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A/ci_auditLog/l1"), { type: "autre" }));
+      await assertFails(deleteDoc(doc(adminA(), "ci_cabinets/A/ci_auditLog/l1")));
+    });
   });
 });
 
@@ -310,29 +409,52 @@ describe("Cabinet au-delà de sa limite après une baisse d’offre", () => {
       });
     });
 
-  it("pendant le délai de grâce, tout le monde garde l’accès", async () => {
+  it("doit garder l'accès de tous les membres pendant le délai de grâce", async () => {
+    // étant donné
     await setGrace(7 * 24 * 3600 * 1000);
+
+    // alors
     await assertSucceeds(getDoc(doc(adminA(), "ci_cabinets/A/ci_dossiers/d1")));
     await assertSucceeds(getDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1")));
   });
 
-  it("une fois le délai écoulé, seul l’admin garde l’accès", async () => {
-    await setGrace(-1000);
-    await assertSucceeds(getDoc(doc(adminA(), "ci_cabinets/A/ci_dossiers/d1")));
-    await assertFails(getDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1")));
-    await assertFails(setDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d2"), { status: "brouillon" }));
-  });
+  describe("étant donné un délai de grâce écoulé", () => {
+    beforeEach(async () => {
+      await setGrace(-1000);
+    });
 
-  it("les autres cabinets ne sont pas affectés", async () => {
-    await setGrace(-1000);
-    await assertSucceeds(getDoc(doc(adminB(), "ci_cabinets/B/ci_dossiers/d1")));
+    it("doit garder l'accès de l'admin", async () => {
+      // alors
+      await assertSucceeds(getDoc(doc(adminA(), "ci_cabinets/A/ci_dossiers/d1")));
+    });
+
+    it("doit retirer l'accès du courtier", async () => {
+      // alors
+      await assertFails(getDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1")));
+      await assertFails(setDoc(doc(courtierA(), "ci_cabinets/A/ci_dossiers/d2"), { status: "brouillon" }));
+    });
+
+    it("doit garder l'accès des autres cabinets", async () => {
+      // alors
+      await assertSucceeds(getDoc(doc(adminB(), "ci_cabinets/B/ci_dossiers/d1")));
+    });
   });
 });
 
 describe("Dossiers : écritures réservées aux functions", () => {
-  it("un courtier modifie les champs libres du dossier, mais ni son statut, ni ses données, ni son besoin, ni sa référence, ni son assignation", async () => {
+  it("doit laisser un courtier modifier les champs libres du dossier", async () => {
+    // étant donné
     const dossier = doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1");
+
+    // alors
     await assertSucceeds(updateDoc(dossier, { updatedAt: new Date() }));
+  });
+
+  it("doit refuser qu'un courtier modifie le statut, les données, le besoin, la référence, l'assignation ou un champ inconnu du dossier", async () => {
+    // étant donné
+    const dossier = doc(courtierA(), "ci_cabinets/A/ci_dossiers/d1");
+
+    // alors
     for (const forbidden of [
       { status: "complet" },
       { data: { "client.firstName": "X" } },
@@ -351,7 +473,8 @@ describe("Dossiers : écritures réservées aux functions", () => {
     }
   });
 
-  it("personne ne supprime un dossier", async () => {
+  it("doit refuser la suppression d'un dossier, même par un admin", async () => {
+    // alors
     await assertFails(deleteDoc(doc(adminA(), "ci_cabinets/A/ci_dossiers/d1")));
   });
 });
@@ -373,55 +496,128 @@ describe("Assurés : contrôles des écritures du client", () => {
   });
   const assure = (db, cabinet = "A") => doc(db, `ci_cabinets/${cabinet}/ci_assures/as1`);
 
+  /** Modification par un courtier du cabinet, datée comme le fait l'app. */
+  const modifier = patch => updateDoc(assure(courtierA()), { ...patch, updatedAt: serverTimestamp() });
+
   // La création passe par la function assures-creer : l'assuré est posé en contournant les règles.
   const seed = (data = valid()) => env.withSecurityRulesDisabled(ctx => setDoc(assure(ctx.firestore()), data));
 
-  it("personne ne crée un assuré directement (function assures-creer)", async () => {
+  it("doit refuser la création directe d'un assuré, même par un admin (function assures-creer)", async () => {
+    // alors
     await assertFails(setDoc(assure(courtierA()), valid()));
     await assertFails(setDoc(assure(adminA()), valid("admin-a")));
   });
 
-  it("un membre lit et modifie un assuré", async () => {
-    await seed();
-    await assertSucceeds(getDoc(assure(adminA())));
-    await assertSucceeds(updateDoc(assure(courtierA()), { phone: "0700000000", updatedAt: serverTimestamp() }));
-  });
-
-  it("l'auteur et la date de création sont ceux de la requête", async () => {
-    await assertFails(setDoc(assure(courtierA()), valid("admin-a")));
-    await assertFails(setDoc(assure(courtierA()), { ...valid(), createdAt: Timestamp.fromMillis(0) }));
-  });
-
-  it("les champs inconnus et les formats invalides sont refusés", async () => {
-    await assertFails(setDoc(assure(courtierA()), { ...valid(), role: "admin" }));
-    await assertFails(setDoc(assure(courtierA()), { ...valid(), type: "entreprise" }));
-    await assertFails(setDoc(assure(courtierA()), { ...valid(), email: "pas-un-email" }));
-    await assertFails(setDoc(assure(courtierA()), { ...valid(), siret: "1234" }));
-    await assertFails(setDoc(assure(courtierA()), { ...valid(), type: "particulier" }));
-    await assertFails(setDoc(assure(courtierA()), { ...valid(), lastName: "x".repeat(101) }));
-    await assertFails(setDoc(assure(courtierA()), { ...valid(), address: { postalCode: "7500" } }));
-  });
-
-  it("une modification ne change ni l'auteur ni la date de création, et personne ne supprime un assuré", async () => {
-    await seed();
-    await assertFails(updateDoc(assure(courtierA()), { createdBy: "admin-a", updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(assure(courtierA()), { createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(assure(courtierA()), { email: "invalide", updatedAt: serverTimestamp() }));
-    await assertFails(deleteDoc(assure(adminA())));
-  });
-
-  it("le SIRET et l'email ne changent que par la function assures-modifier (doublon bloquant)", async () => {
-    await seed();
-    await assertFails(updateDoc(assure(courtierA()), { siret: "99998888777766", updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(assure(adminA()), { email: "autre@exemple.fr", updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(assure(adminA()), { email: null, updatedAt: serverTimestamp() }));
-    await assertSucceeds(updateDoc(assure(courtierA()), { phone: "0600000000", updatedAt: serverTimestamp() }));
-  });
-
-  it("un autre cabinet ne lit ni n'écrit les assurés", async () => {
+  it("doit refuser qu'un autre cabinet crée un assuré", async () => {
+    // alors
     await assertFails(setDoc(assure(adminB(), "A"), valid("admin-b")));
-    await seed();
-    await assertFails(getDoc(assure(adminB(), "A")));
-    await assertFails(updateDoc(assure(adminB(), "A"), { phone: "0700000000", updatedAt: serverTimestamp() }));
+  });
+
+  // SIRET et email ne se modifient pas ici : leur format se vérifie sur une fiche qui en contient déjà un mauvais.
+  for (const [cas, wrong] of [
+    ["un SIRET mal formé", { siret: "1234" }],
+    ["un email mal formé", { email: "pas-un-email" }],
+    ["un email de plus de 254 caractères", { email: `${"x".repeat(250)}@a.fr` }],
+  ]) {
+    it(`doit refuser toute modification d'une fiche qui contient ${cas}`, async () => {
+      // étant donné
+      await seed({ ...valid(), ...wrong });
+
+      // alors
+      await assertFails(modifier({ phone: "0700000000" }));
+    });
+  }
+
+  it("doit refuser un type inconnu, mais pas le passage en particulier, quand le client n'a pas de SIRET", async () => {
+    // étant donné
+    await seed({ ...valid(), siret: null });
+
+    // alors
+    await assertFails(modifier({ type: "entreprise" }));
+    await assertSucceeds(modifier({ type: "particulier" }));
+  });
+
+  describe("étant donné un assuré enregistré dans le cabinet A", () => {
+    beforeEach(async () => {
+      await seed();
+    });
+
+    it("doit laisser un membre le lire et le modifier", async () => {
+      // alors
+      await assertSucceeds(getDoc(assure(adminA())));
+      await assertSucceeds(updateDoc(assure(courtierA()), { phone: "0700000000", updatedAt: serverTimestamp() }));
+    });
+
+    it("doit refuser une modification de son auteur ou de sa date de création", async () => {
+      // alors
+      await assertFails(updateDoc(assure(courtierA()), { createdBy: "admin-a", updatedAt: serverTimestamp() }));
+      await assertFails(updateDoc(assure(courtierA()), { createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+    });
+
+    it("doit laisser modifier tous les champs de la fiche, hors SIRET et email, avec des valeurs valides", async () => {
+      // alors
+      await assertSucceeds(modifier({ civilite: "Mme", firstName: "x".repeat(100), lastName: "y".repeat(100) }));
+      await assertSucceeds(modifier({ companyName: "z".repeat(200), birthDate: "1985-10-16", phone: "0".repeat(30) }));
+      await assertSucceeds(
+        modifier({
+          address: { street: "r".repeat(200), postalCode: "13010", city: "v".repeat(100), country: "FR" },
+        }),
+      );
+      await assertSucceeds(
+        modifier({ civilite: null, companyName: null, birthDate: null, phone: null, address: null }),
+      );
+    });
+
+    // Chaque refus ne change qu'un champ : la même écriture passe avec une valeur valide (test précédent).
+    for (const [cas, patch] of [
+      ["un champ inconnu", { role: "admin" }],
+      ["la perte du nom", { lastName: deleteField() }],
+      ["le passage en particulier d'un client qui a un SIRET", { type: "particulier" }],
+      ["une civilité inconnue", { civilite: "Dr" }],
+      ["un prénom qui n'est pas un texte", { firstName: 12 }],
+      ["un prénom de plus de 100 caractères", { firstName: "x".repeat(101) }],
+      ["un nom qui n'est pas un texte", { lastName: 12 }],
+      ["un nom de plus de 100 caractères", { lastName: "x".repeat(101) }],
+      ["une fiche sans prénom, ni nom, ni société", { firstName: "", lastName: "", companyName: null }],
+      ["une société de plus de 200 caractères", { companyName: "x".repeat(201) }],
+      ["une date de naissance mal formée", { birthDate: "16/10/1985" }],
+      ["un téléphone de plus de 30 caractères", { phone: "0".repeat(31) }],
+      ["une adresse qui n'est pas un objet", { address: "1 rue de la Paix" }],
+      ["un champ inconnu dans l'adresse", { address: { city: "Paris", etage: "3" } }],
+      ["une rue de plus de 200 caractères", { address: { street: "x".repeat(201) } }],
+      ["un code postal mal formé", { address: { postalCode: "7500" } }],
+      ["une ville de plus de 100 caractères", { address: { city: "x".repeat(101) } }],
+      ["un pays de plus de 2 caractères", { address: { country: "FRA" } }],
+    ]) {
+      it(`doit refuser ${cas}`, async () => {
+        // alors
+        await assertFails(modifier(patch));
+      });
+    }
+
+    it("doit refuser une modification sans la date de la requête", async () => {
+      // alors
+      await assertFails(updateDoc(assure(courtierA()), { phone: "0700000000" }));
+      await assertFails(updateDoc(assure(courtierA()), { phone: "0700000000", updatedAt: Timestamp.fromMillis(0) }));
+    });
+
+    it("doit refuser sa suppression, même par un admin", async () => {
+      // alors
+      await assertFails(deleteDoc(assure(adminA())));
+    });
+
+    it("doit refuser un changement de SIRET ou d'email, réservé à la function assures-modifier (doublon bloquant), mais pas de téléphone", async () => {
+      // alors
+      await assertFails(updateDoc(assure(courtierA()), { siret: "99998888777766", updatedAt: serverTimestamp() }));
+      await assertFails(updateDoc(assure(adminA()), { email: "autre@exemple.fr", updatedAt: serverTimestamp() }));
+      await assertFails(updateDoc(assure(adminA()), { email: null, updatedAt: serverTimestamp() }));
+      await assertSucceeds(updateDoc(assure(courtierA()), { phone: "0600000000", updatedAt: serverTimestamp() }));
+    });
+
+    it("doit refuser qu'un autre cabinet le lise ou le modifie", async () => {
+      // alors
+      await assertFails(getDoc(assure(adminB(), "A")));
+      await assertFails(updateDoc(assure(adminB(), "A"), { phone: "0700000000", updatedAt: serverTimestamp() }));
+    });
   });
 });

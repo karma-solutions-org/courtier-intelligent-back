@@ -7,19 +7,22 @@ const require = createRequire(import.meta.url);
 const { isPublicSuffix } = require("../lib/shared/index.js");
 
 describe("isPublicSuffix", () => {
-  it("reconnaît les hébergeurs et les seconds niveaux ouverts à tous", () => {
+  it("doit reconnaître les hébergeurs et les seconds niveaux ouverts à tous", () => {
+    // alors
     for (const domain of ["github.io", "web.app", "vercel.app", "asso.fr", "gouv.fr", "com.tn", "co.uk", "org.au"]) {
       assert.equal(isPublicSuffix(domain), true, domain);
     }
   });
 
-  it("normalise la casse, les espaces, le joker et le point final", () => {
+  it("doit normaliser la casse, les espaces, le joker et le point final", () => {
+    // alors
     for (const domain of ["  GitHub.IO ", "*.web.app", ".vercel.app", "co.uk."]) {
       assert.equal(isPublicSuffix(domain), true, domain);
     }
   });
 
-  it("un vrai domaine d'assureur n'est pas un suffixe public", () => {
+  it("doit ne pas prendre un vrai domaine d'assureur pour un suffixe public", () => {
+    // alors
     for (const domain of ["allianz.fr", "extranet.oyat-assurances.fr", "monsite.github.io", "localhost", "fr"]) {
       assert.equal(isPublicSuffix(domain), false, domain);
     }

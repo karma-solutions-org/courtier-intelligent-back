@@ -3,6 +3,8 @@
 Cloud Functions, règles Firestore/Storage et configuration Firebase de **Courtier Intelligent**.
 Le front (Angular + extension Chrome) vit dans le repo `courtier-intelligent` — même découpage que `compli-scan-front` / `compli-scan-back`.
 
+> **Avant de planifier ou de construire**, lire les docs partagées dans [`../courtier-intelligent/docs/`](https://github.com/karma-solutions-org/courtier-intelligent/tree/main/docs) (D-02) : l'index des décisions, puis celles que la tâche touche, et `WORKFLOW.md` pour les tâches, les PR et les commits. Les tâches des deux repos sont sur le [Project #46](https://github.com/orgs/karma-solutions-org/projects/46) (D-01), au template `.github/ISSUE_TEMPLATE/task.md`. Les tests se lisent comme des scénarios Étant donné / quand / alors (D-04).
+
 ## Structure
 
 ```
@@ -61,7 +63,7 @@ Le projet de test est partagé avec d'autres applications dont les règles donne
 - **Offres** : `plans/{planId}` (publiées par `seed-catalog`, fichiers `catalog/plans/*.json`) portent les limites `maxUtilisateurs` (admin compris) et `resetsAppareilParMois`.
 - Le cabinet stocke `planId`, une surcharge facultative `overrides` et les limites effectives `limits` (= offre + surcharge, `computeEffectiveLimits`). Tout est **écrit uniquement côté serveur** : passer un cabinet de 3 à 6 sièges se fait avec `npm run ops:set-plan`, sans redéploiement. Une invitation en attente réserve une place.
 - **Baisse d'offre** : si les membres actifs dépassent la nouvelle limite, `graceEndsAt` est posé sur le cabinet (14 jours). Pendant le délai : bandeau côté app et invitations bloquées. Ensuite, les règles Firestore et les functions réservent l'accès aux admins. Le délai se referme dès que le cabinet rentre dans sa limite.
-- **Un compte = une session à la fois** : un compte peut se connecter depuis n'importe quel appareil (identifiant conservé dans l'IndexedDB de l'app, enregistré dans `members/{uid}.session.id`), mais n'est ouvert qu'à un endroit à la fois. Si une session est encore active sur un **autre** appareil (signe de vie de moins de 3 min, `APP_SESSION_ACTIVE_MS`), `sessions-ouvrir` refuse (raison `session_active`) et le refus est tracé dans `cabinets/{id}/auditLog`. Après une déconnexion (`sessions-fermer`), ou 3 min sans signe de vie (navigateur fermé sans se déconnecter), un autre appareil peut se connecter. Sur le **même** appareil, une nouvelle connexion remplace aussitôt la précédente (la session est liée à `auth_time`). L'admin peut fermer de force la session d'un membre avec `equipe-reinitialiserAppareil` (quota mensuel, chaque action dans `auditLog`). L'offre fixe son délai de grâce après une baisse d'offre (`limits.delaiGraceJours`, 14 jours par défaut). Si le seul admin d'un cabinet est bloqué, l'exploitation ferme sa session avec `npm run ops:reset-device` (hors quota). Les champs `device`, `extraDevices` et `limits.maxAppareilsParUtilisateur` de l'ancienne règle « un compte = un appareil » ne sont plus utilisés pour la connexion.
+- **Un compte = une session à la fois** : un compte peut se connecter depuis n'importe quel appareil (identifiant conservé dans l'IndexedDB de l'app, enregistré dans `members/{uid}.session.id`), mais n'est ouvert qu'à un endroit à la fois. Si une session est encore active sur un **autre** appareil (signe de vie de moins de 3 min, `APP_SESSION_ACTIVE_MS`), `sessions-ouvrir` refuse (raison `session_active`) et le refus est tracé dans `cabinets/{id}/auditLog`. Après une déconnexion (`sessions-fermer`), ou 3 min sans signe de vie (navigateur fermé sans se déconnecter), un autre appareil peut se connecter. Sur le **même** appareil, une nouvelle connexion remplace aussitôt la précédente (la session est liée à `auth_time`). `auth_time` est en secondes : un second appareil connecté dans la **même seconde** est refusé, et la session est fermée pour les deux, le titulaire se reconnecte (D-07, raison tracée `collision`). L'admin peut fermer de force la session d'un membre avec `equipe-reinitialiserAppareil` (quota mensuel, chaque action dans `auditLog`). L'offre fixe son délai de grâce après une baisse d'offre (`limits.delaiGraceJours`, 14 jours par défaut). Si le seul admin d'un cabinet est bloqué, l'exploitation ferme sa session avec `npm run ops:reset-device` (hors quota). Les champs `device`, `extraDevices` et `limits.maxAppareilsParUtilisateur` de l'ancienne règle « un compte = un appareil » ne sont plus utilisés pour la connexion.
 
 ## Extension Chrome
 
@@ -123,14 +125,24 @@ catalog/
 
 Un JSON invalide (schéma, `canonicalPath` hors du modèle canonique, références croisées) bloque la publication. Le catalogue est le seul endroit où l'on ajoute ou modifie un assureur ou un produit : les cabinets ne font qu'activer ceux qu'ils utilisent. Un assureur publié mais retiré des JSON est supprimé à la publication suivante. `logo` : chemin de l'image dans l'app (`app/public/insurers/<id>.<ext>` du repo front).
 
-## Tests des règles Firestore
+## Tests
 
 ```bash
 cd functions
 npm run test              # emulator Firestore : isolation des cabinets, droits par rôle, journal d'audit, délai de grâce
 npm run test:unit         # catalogue et limites (sans emulator)
 npm run test:integration  # emulators auth + firestore + functions : session unique, dossiers, besoin, extension, ia-proxy, scripts ops
+npm run emulators:e2e -- <commande>   # émulateurs des E2E du front (D-05) : règles du front, catalogue publié, puis la commande
 ```
+
+**Un test se lit comme un scénario** (D-04) :
+
+- Le `describe` externe nomme l'unité ou la collection ; un `describe("étant donné …")` nomme un contexte partagé par plusieurs tests.
+- Chaque titre commence par `doit` ; une négation s'écrit `doit ne pas …`.
+- Le corps est découpé en `// étant donné`, `// quand`, `// alors`. Un appel fait dans l'assertion même (fonction pure, `assertFails(…)`) reste sous `// alors`.
+- Deux cas indépendants font deux tests ; un parcours dont chaque étape part de la précédente reste un seul test, avec une paire `// quand` / `// alors` par étape.
+
+Les E2E du front (`npm run test:e2e` dans `courtier-intelligent/app`) appellent `functions/scripts/emulators-e2e.mjs` : il régénère `firestore.rules` depuis le front voisin, compile (`tsc`), démarre auth, firestore, functions et storage (projet `demo-courtier-intelligent`), publie le catalogue, exécute la commande dans le dossier d'où il est lancé, puis arrête tout. Le catalogue n'est jamais vidé ; les tests du front vident le reste avant chaque test et injectent leurs données.
 
 > `functions/.env.demo-courtier-intelligent` (URL du faux service d'IA et clé factice) n'est lu que par les emulators du projet `demo-courtier-intelligent`.
 > Source unique des règles : `firestore.courtier-intelligent.rules` (repo front). `npm run build-rules` (lancé par `npm run test`) en génère `firestore.rules` (emulators et tests : les tests portent donc sur le bloc déployé) et remplace sa section dans `firestore.shared.rules` — ne modifier aucun des deux à la main. `node scripts/build-rules.mjs --check` échoue si l'un n'est pas à jour.

@@ -3,7 +3,7 @@
 // permis… compris) sont rangées avec elle, puis reprises dans ses dossiers (documents-reprendrePiecesClient).
 // Règles communes à l'app (pré-remplissage) et aux functions assures-* (contrôle de la réponse de l'IA).
 import { ASSURE_BIRTH_DATE_PATTERN, ASSURE_MAX_LENGTHS, ASSURE_POSTAL_CODE_PATTERN, ASSURE_SIRET_PATTERN } from './assure-format.js';
-import { DOSSIER_DOCUMENT_MAX_BYTES, DOSSIER_DOCUMENT_MIME_TYPES, DossierDocumentType } from './documents.js';
+import { DOSSIER_DOCUMENT_MAX_BYTES, DOSSIER_DOCUMENT_MIME_TYPES, DossierDocumentType, parseFrenchDate } from './documents.js';
 
 export const ASSURE_DOCUMENT_TYPES = ['cin', 'kbis', 'carte_grise', 'permis', 'releve_information', 'autre'] as const;
 export type AssureDocumentType = (typeof ASSURE_DOCUMENT_TYPES)[number];
@@ -132,9 +132,23 @@ const text = (value: unknown, max: number): string | undefined => {
   return trimmed && trimmed.length <= max ? trimmed : undefined;
 };
 
-/** Date AAAA-MM-JJ qui existe et n'est pas dans le futur. */
-function pastDate(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !ASSURE_BIRTH_DATE_PATTERN.test(value)) return undefined;
+/** Civilité lue : « Mme », « Madame », ou le sexe tel qu'il est imprimé (« F »). */
+function readCivilite(value: unknown): 'M.' | 'Mme' | undefined {
+  const read = typeof value === 'string' ? value.trim().toLowerCase().replace(/\.$/, '') : '';
+  if (['m', 'mr', 'monsieur'].includes(read)) return 'M.';
+  return ['f', 'mme', 'madame'].includes(read) ? 'Mme' : undefined;
+}
+
+/** Code postal lu, parfois en nombre ou avec un espace (« 75 002 »). */
+function readPostalCode(value: unknown): string | undefined {
+  const code = typeof value === 'string' || typeof value === 'number' ? String(value).replace(/\s/g, '') : '';
+  return ASSURE_POSTAL_CODE_PATTERN.test(code) ? code : undefined;
+}
+
+/** Date lue (AAAA-MM-JJ, ou JJ/MM/AAAA comme sur la pièce) qui existe et n'est pas dans le futur ; rendue en AAAA-MM-JJ. */
+function pastDate(read: unknown): string | undefined {
+  const value = typeof read === 'string' ? (parseFrenchDate(read.trim()) ?? read.trim()) : '';
+  if (!ASSURE_BIRTH_DATE_PATTERN.test(value)) return undefined;
   const [y, m, d] = value.split('-').map(Number);
   const date = new Date(y, m - 1, d);
   const exists = date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
@@ -152,12 +166,11 @@ export function parseAssureOcrResponse(response: string, type: AssureReadableTyp
     firstName: text(raw['firstName'], ASSURE_MAX_LENGTHS.firstName),
     lastName: text(raw['lastName'], ASSURE_MAX_LENGTHS.lastName),
     street: text(raw['street'], ASSURE_MAX_LENGTHS.street),
+    postalCode: readPostalCode(raw['postalCode']),
     city: text(raw['city'], ASSURE_MAX_LENGTHS.city),
   };
-  const postalCode = text(raw['postalCode'], 5);
-  if (postalCode && ASSURE_POSTAL_CODE_PATTERN.test(postalCode)) values.postalCode = postalCode;
   if (type === 'cin') {
-    if (raw['civilite'] === 'M.' || raw['civilite'] === 'Mme') values.civilite = raw['civilite'];
+    values.civilite = readCivilite(raw['civilite']);
     values.birthDate = pastDate(raw['birthDate']);
   } else if (type === 'permis') {
     // Le permis ne porte pas d'adresse : une adresse renvoyée serait inventée.

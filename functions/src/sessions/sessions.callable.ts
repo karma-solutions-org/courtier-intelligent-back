@@ -21,7 +21,8 @@ function requireDeviceId(value: unknown): string {
  *
  * Un compte peut se connecter depuis n'importe quel appareil, mais n'est ouvert qu'à UN endroit à la fois :
  * - une session encore active sur un AUTRE appareil (signe de vie depuis moins de `APP_SESSION_ACTIVE_MS`) : REFUSÉ
- *   (et tracé dans le journal d'audit du cabinet), même avec le bon mot de passe ;
+ *   (et tracé dans le journal d'audit du cabinet), même avec le bon mot de passe ; connecté dans la même seconde
+ *   (même `auth_time`), il ferme en plus la session active (D-07) ;
  * - pas de session active ailleurs (déconnecté, ou navigateur fermé depuis plus de ce délai) : acceptée ;
  * - même appareil : acceptée. Une nouvelle connexion remplace aussitôt la précédente (autre onglet, autre
  *   fenêtre) : la session est liée à l'`auth_time` du token (heure de connexion par mot de passe, signée par
@@ -39,7 +40,9 @@ export const ouvrir = onCall(CALLABLE_OPTIONS, async request => {
   const outcome = await db.runTransaction(async tx => {
     const member = await tx.get(memberRef);
     const current = member.get("session") as Session | undefined;
-    const isSameLogin = current?.authTime === authTime;
+    // Même connexion (rechargement de la page) : même auth_time ET même appareil. auth_time est en secondes : deux
+    // appareils connectés dans la même seconde ont le même, seul l'appareil les distingue.
+    const isSameLogin = current?.authTime === authTime && current?.id === deviceId;
     const lastSeen = current?.lastSeen?.toMillis();
     const activeElsewhere =
       !!current &&
@@ -48,7 +51,14 @@ export const ouvrir = onCall(CALLABLE_OPTIONS, async request => {
       lastSeen !== undefined &&
       Date.now() - lastSeen < APP_SESSION_ACTIVE_MS;
     if (activeElsewhere) {
-      return { refused: true as const, activeLabel: current.appareil ?? null };
+      // Collision (D-07) : connecté dans la même seconde, ce jeton passerait les règles et les functions, qui ne
+      // connaissent que l'auth_time. La session est fermée : aucun des deux jetons ne passe plus, le titulaire se
+      // reconnecte avec un auth_time qu'il est seul à avoir.
+      const collision = current.authTime === authTime;
+      if (collision) {
+        tx.update(memberRef, { session: FieldValue.delete() });
+      }
+      return { refused: true as const, activeLabel: current.appareil ?? null, collision };
     }
     tx.update(memberRef, {
       session: {
@@ -71,7 +81,7 @@ export const ouvrir = onCall(CALLABLE_OPTIONS, async request => {
     await writeAudit(cabinetId, {
       type: "connexion_refusee_session_active",
       uid,
-      data: { appareil: label, appareilActif: outcome.activeLabel },
+      data: { appareil: label, appareilActif: outcome.activeLabel, ...(outcome.collision ? { collision: true } : {}) },
     });
     throw new HttpsError(
       "permission-denied",

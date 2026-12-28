@@ -2,8 +2,10 @@
 // Documents d'un dossier (E12) : envoi (carte grise, permis, relevé d'information…) et lecture automatique (OCR).
 // Règles communes à l'app (pré-remplissage) et aux functions documents-* (contrôle de la réponse de l'IA).
 import { CanonicalPath, CanonicalValue, isCanonicalPath } from './canonical-paths.js';
+import { CHOICE_SYNONYMS } from './choice-synonyms.js';
 import { Question, QuestionnaireSection } from './models.js';
 import { questionFor, validateAnswer } from './questionnaire.js';
+import { foldText } from './text.js';
 
 export const DOSSIER_DOCUMENT_TYPES = ['carte_grise', 'permis', 'cin', 'releve_information', 'autre'] as const;
 export type DossierDocumentType = (typeof DOSSIER_DOCUMENT_TYPES)[number];
@@ -113,8 +115,8 @@ const DOCUMENT_HINTS: Partial<Record<DossierDocumentType, string[]>> = {
     '  puissance P.2 convertie en chevaux (kW × 1,36, arrondi : 66 kW → 90 ch), carburant (Essence, Gazole…), carrosserie J.3 (Fourgon,',
     '  Berline…), puis le code D.2 entre parenthèses. Ex. « 2.0 90 ch Gazole Fourgon (FLA0A6) ». Omets ce qui n\'est pas imprimé ;',
     '- J.1 : genre national (VP = voiture, CTTE ou VU = utilitaire, MTL/MTT1/MTT2 = moto) ; P.6 : puissance fiscale (CV) ;',
-    '- P.3 : type de carburant. Codes : ES = essence ; GO = diesel ; EL = électrique ; EE ou EH = hybride (essence ou gazole + électrique non rechargeable) ;',
-    '  EH avec mention rechargeable, ou « PHEV » = hybride rechargeable ; GP, GL, EG = GPL ; FE, FG = superéthanol (E85).',
+    '- P.3 : type de carburant. Codes : ES = essence ; GO = diesel ; EL = électrique ; EH, GH = hybride (non rechargeable) ;',
+    '  EE, GL = hybride rechargeable ; GP, EG = GPL ; FE, FG = superéthanol (E85).',
     "- Date d'achat ou d'établissement de la carte grise (vehicle.purchaseDate ou une question extra.* de ce sens) : rubrique I, date",
     "  de délivrance du certificat actuel (rubrique « Certificat d'immatriculation … JJ/MM/AAAA » du coupon aussi) ;",
     "- Pays d'immatriculation du véhicule (question extra.*) : « France » pour un certificat « République française » (plaque AA-123-AA) ;",
@@ -211,7 +213,8 @@ export function buildDetectOcrPrompt(questionsByType: Partial<Record<DossierDocu
 /** Type reconnu par l'IA dans sa réponse de détection ; `null` si la réponse n'en donne pas un valide. */
 export function parseDetectedType(text: string): DossierDocumentType | null {
   const body = extractJson(text) as { documentType?: unknown } | null;
-  const type = body?.documentType;
+  // Réponse coupée : le type est écrit en premier, il reste lisible.
+  const type = body ? body.documentType : /"documentType"\s*:\s*"(\w+)"/.exec(text)?.[1];
   return isDossierDocumentType(type) ? type : null;
 }
 
@@ -227,28 +230,48 @@ function extractJson(text: string): unknown {
   }
 }
 
+/** Une valeur lue, telle que l'IA l'écrit : objet JSON sans sous-objet. */
+const FIELD_OBJECT = /\{[^{}]*"canonicalPath"[^{}]*\}/g;
+
+/**
+ * Champs d'une réponse. Une réponse coupée (longueur maximale atteinte) n'est plus un JSON valide : les champs complets
+ * sont gardés, celui qui est coupé est perdu, plutôt que de rejeter tout le document.
+ */
+function readFields(text: string): unknown[] | null {
+  const body = extractJson(text) as { fields?: unknown } | null;
+  if (body && typeof body === 'object') return Array.isArray(body.fields) ? body.fields : null;
+  const complete = [...text.matchAll(FIELD_OBJECT)].flatMap(([json]) => {
+    try {
+      return [JSON.parse(json) as unknown];
+    } catch {
+      return [];
+    }
+  });
+  return complete.length ? complete : null;
+}
+
 /**
  * Contrôle la réponse de l'IA : seuls les chemins canoniques du questionnaire lisibles sur ce type de document sont gardés,
  * chaque valeur doit passer `validateAnswer`, la confiance est ramenée entre 0 et 1. Un champ vide ou invalide est écarté
  * (jamais de valeur inventée) ; un même champ n'est gardé qu'une fois. Renvoie `null` si la réponse n'est pas un JSON exploitable.
  */
 export function parseOcrResponse(text: string, type: DossierDocumentType, schema: QuestionnaireSection[]): OcrField[] | null {
-  const body = extractJson(text) as { fields?: unknown } | null;
-  if (!body || typeof body !== 'object' || !Array.isArray(body.fields)) return null;
+  const received = readFields(text);
+  if (!received) return null;
   const prefixes = OCR_PATH_PREFIXES[type] ?? [];
   const fields: OcrField[] = [];
   const seen = new Set<string>();
 
-  for (const raw of body.fields) {
+  for (const raw of received) {
     if (fields.length >= OCR_MAX_FIELDS) break;
     if (typeof raw !== 'object' || raw === null) continue;
-    const { canonicalPath: path, value: received, confidence } = raw as Record<string, unknown>;
+    const { canonicalPath: path, value: read, confidence } = raw as Record<string, unknown>;
     if (typeof path !== 'string' || !isCanonicalPath(path) || seen.has(path)) continue;
     if (!prefixes.some(p => path.startsWith(p))) continue;
     const question = questionFor(schema, path);
     if (!question) continue;
 
-    const value = normalizeOcrValue(question, received);
+    const value = normalizeOcrValue(question, read);
     if (value === null || validateAnswer(question, value)) continue;
 
     seen.add(path);
@@ -257,10 +280,61 @@ export function parseOcrResponse(text: string, type: DossierDocumentType, schema
   return fields;
 }
 
-const clampConfidence = (value: unknown): number =>
-  typeof value === 'number' && Number.isFinite(value) ? Math.round(Math.min(1, Math.max(0, value)) * 100) / 100 : 0;
+const clampConfidence = (received: unknown): number => {
+  // Confiance écrite entre guillemets (« "0.95" ») : la même information.
+  const value = typeof received === 'string' && received.trim() ? Number(received) : received;
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(Math.min(1, Math.max(0, value)) * 100) / 100 : 0;
+};
 
-/** Valeur lue, mise au format du questionnaire ; `null` si elle est vide (rien n'est alors proposé). */
+const fold = (text: string): string =>
+  foldText(text)
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+/** « 5 CV », « 15 000 € », « 0,50 » → 5, 15000, 0.5 ; `null` si le texte ne contient pas un seul nombre. */
+function readNumber(text: string): number | null {
+  const compact = text.replace(/(\d)[\s\u00a0\u202f]+(?=\d{3}(?!\d))/g, '$1');
+  const numbers = compact.match(/-?\d+(?:[.,]\d+)?/g) ?? [];
+  // Une date ou un intervalle (« 12/03 », « 2 à 5 ») n'est pas un nombre.
+  if (numbers.length !== 1) return null;
+  const rest = compact.replace(numbers[0], '').trim();
+  return /^[a-zà-ÿ€%.()\s]{0,20}$/i.test(rest) ? Number(numbers[0].replace(',', '.')) : null;
+}
+
+/** « 16/10/1985 », « 16.10.85 » → 1985-10-16 (documents français : jour, mois, année) ; `null` si la date n'existe pas. */
+export function parseFrenchDate(text: string): string | null {
+  const match = /^(\d{1,2})[/.\-\s](\d{1,2})[/.\-\s](\d{4}|\d{2})$/.exec(text);
+  if (!match) return null;
+  const [day, month] = [Number(match[1]), Number(match[2])];
+  // Permis : l'année n'a que deux chiffres (« 22.02.07 »). Passée l'année en cours, c'est le siècle dernier, sauf pour les dix
+  // années à venir : « 30 » peut être 1930 (naissance) ou 2030 (échéance), on ne tranche pas.
+  const read = Number(match[3]);
+  const ahead = read - (new Date().getFullYear() % 100);
+  if (match[3].length === 2 && ahead > 0 && ahead <= 10) return null;
+  const year = match[3].length === 4 ? read : read + (ahead > 0 ? 1900 : 2000);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return date.toISOString().slice(0, 10);
+}
+
+/** Choix que désigne le texte lu : son code, son libellé ou un synonyme exact (« Gazole » → diesel). Un seul, sinon `null`. */
+function readChoice(question: Question, text: string): string | null {
+  const choices = question.choices ?? [];
+  if (choices.some(choice => choice.value === text)) return text;
+  const wanted = fold(text);
+  if (!wanted) return null;
+  const only = (matches: typeof choices) => (matches.length === 1 ? matches[0].value : null);
+  return (
+    only(choices.filter(choice => fold(choice.value) === wanted || fold(choice.label) === wanted)) ??
+    only(choices.filter(choice => [choice.value, choice.label].some(key => (CHOICE_SYNONYMS[key] ?? []).some(word => fold(word) === wanted))))
+  );
+}
+
+/**
+ * Valeur lue, mise au format du questionnaire ; `null` si elle est vide. L'IA recopie parfois ce qui est imprimé
+ * (« 16/10/1985 », « 5 CV », « Gazole », « Oui ») : la même information dans une autre écriture n'est pas perdue. Une
+ * valeur qui ne se traduit pas sans deviner est rendue telle quelle, et `validateAnswer` l'écarte.
+ */
 function normalizeOcrValue(question: Question, value: unknown): CanonicalValue {
   if (value === null || value === undefined) return null;
   if (typeof value === 'string') {
@@ -268,12 +342,23 @@ function normalizeOcrValue(question: Question, value: unknown): CanonicalValue {
     if (value === '') return null;
   }
   if (question.withKnowledge) {
-    const number = typeof value === 'string' ? Number((value as string).replace(',', '.')) : value;
+    const number = typeof value === 'string' ? readNumber(value) : value;
     return typeof number === 'number' && Number.isFinite(number) ? { value: number, knowledge: 'KNOWN' } : (value as CanonicalValue);
   }
-  if (question.type === 'number' && typeof value === 'string') {
-    const number = Number(value.replace(',', '.').replace(/\s/g, ''));
-    return Number.isFinite(number) ? number : (value as CanonicalValue);
+  if (question.type === 'choice' && typeof value === 'number') value = String(value);
+  if (question.type === 'text' && typeof value === 'number') return String(value);
+  if (typeof value === 'string') {
+    const text: string = value;
+    switch (question.type) {
+      case 'number':
+        return readNumber(text) ?? text;
+      case 'date':
+        return parseFrenchDate(text) ?? text;
+      case 'boolean':
+        return { oui: true, true: true, yes: true, non: false, false: false, no: false }[fold(text)] ?? text;
+      case 'choice':
+        return readChoice(question, text) ?? text;
+    }
   }
   return value as CanonicalValue;
 }

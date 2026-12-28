@@ -72,19 +72,26 @@ before(async () => {
 });
 
 describe("Accès", () => {
-  it("le jeton de l'app (ni celui d'un inconnu) n'écrit pas dans la mémoire : seule l'extension connectée le peut", async () => {
+  it("doit refuser l'écriture au jeton de l'app : seule l'extension connectée alimente la mémoire", async () => {
+    // quand
     const denied = await call("memoires-enregistrer", appA, memory("https://extranet.acces.fr", "v1:0000000000000a"));
+
+    // alors
     assert.equal(denied.error?.status, "PERMISSION_DENIED");
     assert.equal(denied.error.details?.reason, "extension_session_closed");
     assert.equal((await doc("https://extranet.acces.fr", "v1:0000000000000a")).exists, false);
   });
 
-  it("refuse un extranet inconnu du catalogue global", async () => {
+  it("doit refuser un extranet inconnu du catalogue global", async () => {
+    // quand
     const result = await call("memoires-enregistrer", extA, memory("https://pirate.example.com", "v1:00000000000003"));
+
+    // alors
     assert.equal(result.error?.details?.reason, "unknown_origin");
   });
 });
 
+// Les tests s'enchaînent : chacun part de la mémoire laissée par le précédent.
 describe("Enregistrement", () => {
   const origin = "https://extranet.enregistrement.fr";
   const fp = "v1:00000000000001";
@@ -100,9 +107,11 @@ describe("Enregistrement", () => {
     }),
   ];
 
-  it("un seul cabinet : copie du cabinet tout de suite, mémoire commune en attente ; jamais de chemin vide", async () => {
+  it("doit écrire la copie du cabinet, sans chemin vide, et laisser la mémoire commune en attente quand un seul cabinet apprend l'association", async () => {
+    // quand
     const result = await call("memoires-enregistrer", extA, memory(origin, fp, fields()));
 
+    // alors
     assert.deepEqual(result.data, { key: memoryKey(origin, fp), outcome: "pending", superseded: 0 });
     assert.equal((await doc(origin, fp)).exists, false);
     const own = (await db.doc(`ci_cabinets/${cabinetA}/ci_formMemories/${memoryKey(origin, fp)}`).get()).data();
@@ -110,16 +119,19 @@ describe("Enregistrement", () => {
       own.fields.map(f => f.fieldKey),
       ["text:nom"],
     );
-    assert.equal(
-      (await call("memoires-enregistrer", extA, memory(origin, fp, fields()))).data.outcome,
-      "pending",
-      "un cabinet ne compte qu’une fois",
-    );
+
+    // quand
+    const repeated = await call("memoires-enregistrer", extA, memory(origin, fp, fields()));
+
+    // alors
+    assert.equal(repeated.data.outcome, "pending", "un cabinet ne compte qu’une fois");
   });
 
-  it("un deuxième cabinet qui apprend la même association la rend commune (structure seulement)", async () => {
+  it("doit rendre l'association commune (structure seulement) quand un deuxième cabinet apprend la même", async () => {
+    // quand
     const result = await call("memoires-enregistrer", extB, memory(origin, fp, fields()));
 
+    // alors
     assert.equal(result.data.outcome, "created");
     const stored = (await doc(origin, fp)).data();
     assert.equal(stored.origin, origin);
@@ -138,26 +150,32 @@ describe("Enregistrement", () => {
     assert.ok(stored.createdAt && stored.lastUsedAt);
   });
 
-  it("une même association confirmée ensuite compte une utilisation de plus", async () => {
+  it("doit compter une utilisation de plus quand la même association est confirmée ensuite", async () => {
+    // quand
     const result = await call("memoires-enregistrer", extA, memory(origin, fp, [field()]));
+
+    // alors
     assert.equal(result.data.outcome, "confirmed");
     assert.equal((await doc(origin, fp)).data().hits, 3);
   });
 
-  it("une association différente ne remplace pas une mémoire valide (un cabinet ne peut pas fausser celle des autres)", async () => {
+  it("doit garder une mémoire valide quand un cabinet envoie une association différente (il ne peut pas fausser celle des autres)", async () => {
+    // quand
     const result = await call(
       "memoires-enregistrer",
       extB,
       memory(origin, fp, [field({ canonicalPath: "driver.lastName" })]),
     );
 
+    // alors
     assert.equal(result.data.outcome, "kept");
     const stored = (await doc(origin, fp)).data();
     assert.equal(stored.fields[0].canonicalPath, "client.lastName");
     assert.equal(stored.hits, 3);
   });
 
-  it("refuse une mémoire qui contient autre chose que de la structure, sans rien écrire", async () => {
+  it("doit refuser une mémoire qui contient autre chose que de la structure, sans rien écrire", async () => {
+    // étant donné
     const attempts = [
       memory(origin, "v1:00000000000002", [field({ valeur: "Dupont" })]),
       memory(origin, "v1:00000000000002", [field({ label: "jean.dupont@example.fr" })]),
@@ -166,6 +184,8 @@ describe("Enregistrement", () => {
       memory(origin, "pas-une-empreinte"),
       { ...memory(origin, "v1:00000000000002"), fields: [] },
     ];
+
+    // alors
     for (const attempt of attempts) {
       assert.equal(
         (await call("memoires-enregistrer", extA, attempt)).error?.status,
@@ -177,22 +197,30 @@ describe("Enregistrement", () => {
   });
 });
 
+// Les tests s'enchaînent : la mémoire invalidée par l'un est réapprise par le suivant.
 describe("Invalidation : le formulaire change, puis réapprentissage", () => {
   const origin = "https://extranet.versions.fr";
   const keys = ["a", "b", "c", "d", "e"];
   const form = names => names.map((k, i) => field({ fieldKey: `text:${k}`, label: k, order: i }));
 
-  it("une nouvelle empreinte très proche de l'ancienne la remplace ; un formulaire différent la laisse", async () => {
+  it("doit garder l'ancienne mémoire quand un formulaire différent est appris, et la remplacer quand la nouvelle empreinte en est très proche", async () => {
+    // étant donné
     await learn(origin, "v1:0000000000000a", form(keys));
+
+    // quand
     await learn(origin, "v1:0000000000000b", form(["x", "y", "z", "w", "v"]));
+
+    // alors
     assert.equal(
       (await doc(origin, "v1:0000000000000a")).exists,
       true,
       "formulaire sans rapport : on ne supprime rien",
     );
 
+    // quand
     const result = await learn(origin, "v1:0000000000000c", form(["a", "b", "c", "d", "nouveau"]));
 
+    // alors
     assert.equal(result.data.outcome, "created");
     assert.equal(result.data.superseded, 1);
     assert.equal((await doc(origin, "v1:0000000000000a")).exists, false, "l'ancienne version a disparu");
@@ -200,21 +228,31 @@ describe("Invalidation : le formulaire change, puis réapprentissage", () => {
     assert.equal((await doc(origin, "v1:0000000000000c")).exists, true);
   });
 
-  it("ne supprime pas la mémoire d'un autre assureur", async () => {
+  it("doit ne pas supprimer la mémoire d'un autre assureur quand le même formulaire est appris", async () => {
+    // étant donné
     await learn("https://extranet.autre.fr", "v1:0000000000000d", form(keys));
+
+    // quand
     await learn(origin, "v1:0000000000000e", form(keys));
 
+    // alors
     assert.equal((await doc("https://extranet.autre.fr", "v1:0000000000000d")).exists, true);
   });
 
   const failing = { origin: "https://extranet.invalidation.fr", fp: "v1:0000000000000f" };
 
-  it("un échec signalé par un seul cabinet n'invalide pas (même répété) ; deux cabinets distincts, si", async () => {
+  it("doit n'invalider une mémoire que quand deux cabinets distincts signalent un échec, pas quand un seul le répète", async () => {
+    // étant donné
     await learn(failing.origin, failing.fp, [field()]);
     const key = memoryKey(failing.origin, failing.fp);
 
-    assert.deepEqual((await call("memoires-invalider", extA, { key })).data, { invalidated: false });
-    assert.deepEqual((await call("memoires-invalider", extA, { key })).data, { invalidated: false });
+    // quand
+    const first = await call("memoires-invalider", extA, { key });
+    const repeated = await call("memoires-invalider", extA, { key });
+
+    // alors
+    assert.deepEqual(first.data, { invalidated: false });
+    assert.deepEqual(repeated.data, { invalidated: false });
     let stored = (await doc(failing.origin, failing.fp)).data();
     assert.equal(stored.failures, 1);
     assert.equal(stored.invalidatedAt, undefined);
@@ -224,7 +262,11 @@ describe("Invalidation : le formulaire change, puis réapprentissage", () => {
       "la copie du cabinet tombe tout de suite",
     );
 
-    assert.deepEqual((await call("memoires-invalider", extB, { key })).data, { invalidated: true });
+    // quand
+    const other = await call("memoires-invalider", extB, { key });
+
+    // alors
+    assert.deepEqual(other.data, { invalidated: true });
     stored = (await doc(failing.origin, failing.fp)).data();
     assert.equal(stored.failures, 2);
     assert.ok(stored.invalidatedAt);
@@ -234,9 +276,11 @@ describe("Invalidation : le formulaire change, puis réapprentissage", () => {
     );
   });
 
-  it("une mémoire invalidée est réapprise (par 2 cabinets) : nouvelle version, compteurs remis à zéro", async () => {
+  it("doit créer une nouvelle version, compteurs remis à zéro, quand 2 cabinets réapprennent une mémoire invalidée", async () => {
+    // quand
     const result = await learn(failing.origin, failing.fp, [field({ canonicalPath: "driver.lastName" })]);
 
+    // alors
     assert.equal(result.data.outcome, "relearned");
     const stored = (await doc(failing.origin, failing.fp)).data();
     assert.equal(stored.version, 2);
@@ -246,9 +290,20 @@ describe("Invalidation : le formulaire change, puis réapprentissage", () => {
     assert.equal(stored.fields[0].canonicalPath, "driver.lastName");
   });
 
-  it("refuse une clé invalide, et ignore une mémoire inconnue", async () => {
-    assert.equal((await call("memoires-invalider", extA, { key: "pas-une-cle" })).error?.status, "INVALID_ARGUMENT");
-    assert.deepEqual((await call("memoires-invalider", extA, { key: "a".repeat(32) })).data, { invalidated: false });
+  it("doit refuser une clé invalide", async () => {
+    // quand
+    const result = await call("memoires-invalider", extA, { key: "pas-une-cle" });
+
+    // alors
+    assert.equal(result.error?.status, "INVALID_ARGUMENT");
+  });
+
+  it("doit ignorer une mémoire inconnue", async () => {
+    // quand
+    const result = await call("memoires-invalider", extA, { key: "a".repeat(32) });
+
+    // alors
+    assert.deepEqual(result.data, { invalidated: false });
   });
 });
 
@@ -256,18 +311,25 @@ describe("Utilisation", () => {
   const origin = "https://extranet.utilisation.fr";
   const fp = "v1:00000000000010";
 
-  it("compte une utilisation, au plus une fois par heure (pas d'écriture à chaque page)", async () => {
+  it("doit compter une utilisation au plus une fois par heure (pas d'écriture à chaque page)", async () => {
+    // étant donné
     await learn(origin, fp, [field()]);
     const key = memoryKey(origin, fp);
 
+    // quand
     await call("memoires-utiliser", extA, { key });
+
+    // alors
     assert.equal((await doc(origin, fp)).get("hits"), 2, "moins d’une heure après la dernière utilisation");
 
+    // quand
     await db
       .collection("ci_formMemories")
       .doc(key)
       .update({ lastUsedAt: admin.firestore.Timestamp.fromMillis(Date.now() - 2 * 3600 * 1000) });
     await call("memoires-utiliser", extA, { key });
+
+    // alors
     assert.equal((await doc(origin, fp)).get("hits"), 3);
   });
 });

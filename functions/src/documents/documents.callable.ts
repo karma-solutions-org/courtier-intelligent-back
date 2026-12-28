@@ -26,7 +26,11 @@ import {
   safeDocumentFileName,
 } from "../shared/index.js";
 
-const MAX_OCR_OUTPUT_TOKENS = 2_000;
+/**
+ * Longueur maximale de la réponse : assez pour tous les champs d'un document (60 au plus) et la réflexion du modèle, qui
+ * compte aussi. Trop courte, la réponse est coupée et des champs lus sont perdus ; seul ce qui est écrit est facturé.
+ */
+const MAX_OCR_OUTPUT_TOKENS = 8_000;
 
 /**
  * Enregistre un document envoyé dans Storage par l'app (E12-1) : carte grise, permis, relevé d'information ou autre.

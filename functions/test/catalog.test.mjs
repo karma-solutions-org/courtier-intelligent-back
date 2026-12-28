@@ -29,8 +29,11 @@ function withCatalog(mutate) {
 const questionnaire = "products/auto/questionnaire.json";
 
 describe("Catalogue du dépôt", () => {
-  it("est valide et contient le produit Auto, les 14 extranets par défaut + les 5 assureurs de démo locale et des offres", () => {
+  it("doit être valide et contenir le produit Auto, les 14 extranets par défaut + les 5 assureurs de démo locale et des offres", () => {
+    // quand
     const { catalog, issues } = loadCatalog();
+
+    // alors
     assert.deepEqual(issues, []);
     assert.equal(catalog.insurers.length, 19);
     // Faux extranets du repo front (extension/demo-extranet*, ports 8090 à 8094).
@@ -53,10 +56,15 @@ describe("Catalogue du dépôt", () => {
     );
   });
 
-  it("le questionnaire Auto déclare un socle de 29 questions (`core`), validé par le produit", () => {
+  it("doit déclarer un socle de 29 questions (`core`) dans le questionnaire Auto, validé par le produit", () => {
+    // étant donné
     const { catalog } = loadCatalog();
+
+    // quand
     const questions = catalog.products[0].questionnaireSchema.flatMap(s => s.questions);
     const core = questions.filter(q => q.core === true).map(q => q.canonicalPath);
+
+    // alors
     assert.equal(core.length, 29);
     for (const path of [
       "client.lastName",
@@ -80,27 +88,34 @@ describe("Catalogue du dépôt", () => {
 });
 
 describe("Validation : un JSON invalide est détecté", () => {
-  it("un canonicalPath absent du modèle canonique", () => {
+  it("doit signaler un canonicalPath absent du modèle canonique", () => {
+    // quand
     const { issues } = withCatalog(edit =>
       edit(questionnaire, q => {
         q[0].questions[0].canonicalPath = "client.inconnu";
         return q;
       }),
     );
+
+    // alors
     assert.ok(issues.some(i => i.file === questionnaire && /modèle canonique/.test(i.message)));
   });
 
-  it("un champ en double", () => {
+  it("doit signaler un champ en double", () => {
+    // quand
     const { issues } = withCatalog(edit =>
       edit(questionnaire, q => {
         q[0].questions[1].canonicalPath = q[0].questions[0].canonicalPath;
         return q;
       }),
     );
+
+    // alors
     assert.ok(issues.some(i => /en double/.test(i.message)));
   });
 
-  it("un type de question invalide ou un choix sans valeurs", () => {
+  it("doit signaler un type de question invalide et un choix sans valeurs", () => {
+    // quand
     const { issues } = withCatalog(edit =>
       edit(questionnaire, q => {
         q[0].questions[0].type = "inconnu";
@@ -108,11 +123,14 @@ describe("Validation : un JSON invalide est détecté", () => {
         return q;
       }),
     );
+
+    // alors
     assert.ok(issues.some(i => /type invalide/.test(i.message)));
     assert.ok(issues.some(i => /choices/.test(i.message)));
   });
 
-  it("une condition d'affichage qui référence un champ absent", () => {
+  it("doit signaler une condition d'affichage qui référence un champ absent", () => {
+    // quand
     const { issues } = withCatalog(edit =>
       edit(questionnaire, q => {
         q[0].questions[0].visibleIf = { path: "driver.profession", equals: "x" };
@@ -120,26 +138,34 @@ describe("Validation : un JSON invalide est détecté", () => {
         return q;
       }),
     );
+
+    // alors
     assert.ok(issues.some(i => /visibleIf/.test(i.message)));
   });
 
-  it("« core » non booléen", () => {
+  it("doit signaler un « core » non booléen", () => {
+    // quand
     const { issues } = withCatalog(edit =>
       edit(questionnaire, q => {
         q[0].questions[0].core = "oui";
         return q;
       }),
     );
+
+    // alors
     assert.ok(issues.some(i => i.file === questionnaire && /« core » doit être un booléen/.test(i.message)));
   });
 
-  it("une question du socle conditionnée par une question hors socle", () => {
+  it("doit signaler une question du socle conditionnée par une question hors socle", () => {
+    // quand
     const { issues } = withCatalog(edit =>
       edit(questionnaire, q => {
         q[3].questions.find(x => x.canonicalPath === "insuranceHistory.wasTerminated").core = false;
         return q;
       }),
     );
+
+    // alors
     assert.ok(
       issues.some(i =>
         /terminatedByInsurer : question du socle conditionnée par insuranceHistory\.wasTerminated/.test(i.message),
@@ -147,7 +173,8 @@ describe("Validation : un JSON invalide est détecté", () => {
     );
   });
 
-  it("un synonyme qui pointe vers une garantie inconnue ou vers deux garanties", () => {
+  it("doit signaler un synonyme qui pointe vers une garantie inconnue et un autre vers deux garanties", () => {
+    // quand
     const { issues } = withCatalog(edit =>
       edit("products/auto/synonyms.json", s => {
         s.ZZZ = ["autre"];
@@ -155,11 +182,14 @@ describe("Validation : un JSON invalide est détecté", () => {
         return s;
       }),
     );
+
+    // alors
     assert.ok(issues.some(i => /code de garantie inconnu : ZZZ/.test(i.message)));
     assert.ok(issues.some(i => /ambiguë/.test(i.message)));
   });
 
-  it("un assureur dont les domaines ne couvrent pas l'URL, ou avec un produit inconnu", () => {
+  it("doit signaler un assureur dont les domaines ne couvrent pas l'URL et dont le produit est inconnu", () => {
+    // quand
     const { issues } = withCatalog(edit =>
       edit("insurers/allianz.json", i => {
         i.extranetDomains = ["autre-domaine.example"];
@@ -167,18 +197,27 @@ describe("Validation : un JSON invalide est détecté", () => {
         return i;
       }),
     );
+
+    // alors
     assert.ok(issues.some(i => /extranetDomains/.test(i.message)));
     assert.ok(issues.some(i => /produit inconnu/.test(i.message)));
   });
 
-  it("un extranet en http est refusé, sauf sur localhost (démo locale)", () => {
+  it("doit refuser un extranet en http", () => {
+    // quand
     const http = withCatalog(edit =>
       edit("insurers/allianz.json", i => {
         i.extranetUrl = "http://authentification-courtage.allianz.fr/";
         return i;
       }),
     );
+
+    // alors
     assert.ok(http.issues.some(i => /https/.test(i.message)));
+  });
+
+  it("doit accepter un extranet en http sur localhost (démo locale)", () => {
+    // quand
     const local = withCatalog(edit =>
       edit("insurers/allianz.json", i => {
         i.extranetUrl = "http://localhost:8090/index.html";
@@ -186,8 +225,14 @@ describe("Validation : un JSON invalide est détecté", () => {
         return i;
       }),
     );
+
+    // alors
     assert.deepEqual(local.issues, []);
+  });
+
+  it("doit signaler un extranet sur localhost dont le domaine est déclaré sans le port", () => {
     // Comme dans l'extension : pour localhost, le port fait partie du domaine.
+    // quand
     const noPort = withCatalog(edit =>
       edit("insurers/allianz.json", i => {
         i.extranetUrl = "http://localhost:8090/index.html";
@@ -195,20 +240,26 @@ describe("Validation : un JSON invalide est détecté", () => {
         return i;
       }),
     );
+
+    // alors
     assert.ok(noPort.issues.some(i => /ne couvre pas/.test(i.message)));
   });
 
-  it("une offre avec une limite invalide", () => {
+  it("doit signaler une offre avec une limite invalide", () => {
+    // quand
     const { issues } = withCatalog(edit =>
       edit("plans/essentiel.json", p => {
         p.limits.maxUtilisateurs = 0;
         return p;
       }),
     );
+
+    // alors
     assert.ok(issues.some(i => i.file === "plans/essentiel.json"));
   });
 
-  it("une offre sans appareils par utilisateur ni délai de grâce valides", () => {
+  it("doit signaler une offre sans appareils par utilisateur ni délai de grâce valides", () => {
+    // quand
     const { issues } = withCatalog(edit =>
       edit("plans/cabinet.json", p => {
         p.limits.maxAppareilsParUtilisateur = 0;
@@ -216,16 +267,22 @@ describe("Validation : un JSON invalide est détecté", () => {
         return p;
       }),
     );
+
+    // alors
     assert.ok(issues.some(i => /maxAppareilsParUtilisateur/.test(i.message)));
     assert.ok(issues.some(i => /delaiGraceJours/.test(i.message)));
   });
 
-  it("un fichier JSON mal formé", () => {
+  it("doit signaler un fichier JSON mal formé", () => {
+    // étant donné
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "catalog-"));
     fs.cpSync(CATALOG_DIR, dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "plans/cabinet.json"), "{ pas du json");
     try {
+      // quand
       const { issues } = loadCatalog(dir);
+
+      // alors
       assert.ok(issues.some(i => i.file === "plans/cabinet.json" && /illisible/.test(i.message)));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

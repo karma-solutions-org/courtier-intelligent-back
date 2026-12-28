@@ -64,54 +64,95 @@ describe("Enregistrement du besoin", () => {
     dossierId = draft;
   });
 
-  it("refuse le besoin tant que le dossier n'est pas complet", async () => {
+  it("doit refuser le besoin quand le dossier n'est pas complet", async () => {
+    // quand
     const refused = await saveNeed(need());
+
+    // alors
     assert.equal(refused.error?.status, "FAILED_PRECONDITION");
     assert.equal(refused.error.details?.reason, "need_not_editable");
-    await call("dossiers-sauvegarder", token, { dossierId, patch: completeAutoData() });
-    await call("dossiers-changerStatut", token, { dossierId, status: "complet" });
   });
 
-  it("refuse un besoin invalide, sans rien enregistrer", async () => {
-    assert.equal((await saveNeed(need({ coverageLevel: "luxe" }))).error?.status, "INVALID_ARGUMENT");
-    assert.equal((await saveNeed(need({ budgetMax: -5 }))).error?.status, "INVALID_ARGUMENT");
-    assert.equal((await saveNeed(need({ mandatoryGuarantees: ["ZZZ"] }))).error?.status, "INVALID_ARGUMENT");
-    assert.equal(
-      (await saveNeed(need({ mandatoryGuarantees: ["VOL"], niceToHave: ["VOL"] }))).error?.status,
-      "INVALID_ARGUMENT",
-    );
-    assert.equal((await dossier(dossierId)).needAnalysis, null);
-  });
+  describe("étant donné un dossier complet", () => {
+    before(async () => {
+      await call("dossiers-sauvegarder", token, { dossierId, patch: completeAutoData() });
+      await call("dossiers-changerStatut", token, { dossierId, status: "complet" });
+    });
 
-  it("enregistre le besoin et trace chaque champ modifié, sans le contenu des notes", async () => {
-    const result = await saveNeed(need({ budgetMax: 0 }));
-    assert.equal(result.data.status, "complet");
-    assert.deepEqual(result.data.changed.sort(), [
-      "budgetMax",
-      "coverageLevel",
-      "mandatoryGuarantees",
-      "maxDeductible",
-      "niceToHave",
-      "notes",
-    ]);
+    it("doit refuser un niveau de couverture inconnu, sans rien enregistrer", async () => {
+      // quand
+      const refused = await saveNeed(need({ coverageLevel: "luxe" }));
 
-    const stored = (await dossier(dossierId)).needAnalysis;
-    assert.equal(stored.coverageLevel, "tous_risques");
-    assert.equal(stored.budgetMax, 0, "0 est un budget, pas un champ vide");
-    assert.equal(stored.validatedAt, null);
+      // alors
+      assert.equal(refused.error?.status, "INVALID_ARGUMENT");
+      assert.equal((await dossier(dossierId)).needAnalysis, null);
+    });
 
-    const event = (await events(dossierId)).filter(e => e.type === "need_updated").at(-1);
-    assert.deepEqual(event.data.changes.coverageLevel, { from: null, to: "tous_risques" });
-    assert.deepEqual(event.data.changes.mandatoryGuarantees, { from: [], to: ["RC", "VOL"] });
-    assert.deepEqual(event.data.changes.notes, { changed: true });
-    assert.ok(!JSON.stringify(event.data).includes("sensible au prix"));
-  });
+    it("doit refuser un budget négatif, sans rien enregistrer", async () => {
+      // quand
+      const refused = await saveNeed(need({ budgetMax: -5 }));
 
-  it("n'écrit rien dans l'historique quand rien n'a changé", async () => {
-    const before = (await events(dossierId)).length;
-    const result = await saveNeed(need({ budgetMax: 0, mandatoryGuarantees: ["VOL", "RC"] }));
-    assert.deepEqual(result.data.changed, []);
-    assert.equal((await events(dossierId)).length, before);
+      // alors
+      assert.equal(refused.error?.status, "INVALID_ARGUMENT");
+      assert.equal((await dossier(dossierId)).needAnalysis, null);
+    });
+
+    it("doit refuser une garantie inconnue, sans rien enregistrer", async () => {
+      // quand
+      const refused = await saveNeed(need({ mandatoryGuarantees: ["ZZZ"] }));
+
+      // alors
+      assert.equal(refused.error?.status, "INVALID_ARGUMENT");
+      assert.equal((await dossier(dossierId)).needAnalysis, null);
+    });
+
+    it("doit refuser une garantie à la fois obligatoire et souhaitée, sans rien enregistrer", async () => {
+      // quand
+      const refused = await saveNeed(need({ mandatoryGuarantees: ["VOL"], niceToHave: ["VOL"] }));
+
+      // alors
+      assert.equal(refused.error?.status, "INVALID_ARGUMENT");
+      assert.equal((await dossier(dossierId)).needAnalysis, null);
+    });
+
+    it("doit enregistrer le besoin et tracer chaque champ modifié, sans le contenu des notes", async () => {
+      // quand
+      const result = await saveNeed(need({ budgetMax: 0 }));
+
+      // alors
+      assert.equal(result.data.status, "complet");
+      assert.deepEqual(result.data.changed.sort(), [
+        "budgetMax",
+        "coverageLevel",
+        "mandatoryGuarantees",
+        "maxDeductible",
+        "niceToHave",
+        "notes",
+      ]);
+
+      const stored = (await dossier(dossierId)).needAnalysis;
+      assert.equal(stored.coverageLevel, "tous_risques");
+      assert.equal(stored.budgetMax, 0, "0 est un budget, pas un champ vide");
+      assert.equal(stored.validatedAt, null);
+
+      const event = (await events(dossierId)).filter(e => e.type === "need_updated").at(-1);
+      assert.deepEqual(event.data.changes.coverageLevel, { from: null, to: "tous_risques" });
+      assert.deepEqual(event.data.changes.mandatoryGuarantees, { from: [], to: ["RC", "VOL"] });
+      assert.deepEqual(event.data.changes.notes, { changed: true });
+      assert.ok(!JSON.stringify(event.data).includes("sensible au prix"));
+    });
+
+    it("doit ne rien écrire dans l'historique quand rien n'a changé", async () => {
+      // étant donné
+      const before = (await events(dossierId)).length;
+
+      // quand
+      const result = await saveNeed(need({ budgetMax: 0, mandatoryGuarantees: ["VOL", "RC"] }));
+
+      // alors
+      assert.deepEqual(result.data.changed, []);
+      assert.equal((await events(dossierId)).length, before);
+    });
   });
 });
 
@@ -124,46 +165,85 @@ describe("Validation du besoin", () => {
     dossierId = await completeDossier();
   });
 
-  it("refuse de valider un besoin absent ou sans niveau de couverture", async () => {
+  it("doit refuser de valider quand le besoin est absent", async () => {
+    // quand
     const absent = await validate();
+
+    // alors
     assert.equal(absent.error?.status, "FAILED_PRECONDITION");
     assert.equal(absent.error.details?.reason, "need_incomplete");
-
-    await saveNeed(need({ coverageLevel: null }));
-    assert.equal((await validate()).error?.details?.reason, "need_incomplete");
-    // Couverture sans aucune garantie : refusée.
-    await saveNeed(need({ mandatoryGuarantees: [], niceToHave: [] }));
-    assert.equal((await validate()).error?.details?.reason, "need_incomplete");
     assert.equal((await dossier(dossierId)).status, "complet");
   });
 
-  it("valide le besoin : statut « besoin_valide », date de validation et trace", async () => {
-    await saveNeed(need());
-    assert.deepEqual((await validate()).data, { status: "besoin_valide" });
+  it("doit refuser de valider quand le niveau de couverture manque", async () => {
+    // étant donné
+    await saveNeed(need({ coverageLevel: null }));
 
+    // quand
+    const refused = await validate();
+
+    // alors
+    assert.equal(refused.error?.details?.reason, "need_incomplete");
+    assert.equal((await dossier(dossierId)).status, "complet");
+  });
+
+  it("doit refuser de valider quand la couverture n'a aucune garantie", async () => {
+    // étant donné
+    await saveNeed(need({ mandatoryGuarantees: [], niceToHave: [] }));
+
+    // quand
+    const refused = await validate();
+
+    // alors
+    assert.equal(refused.error?.details?.reason, "need_incomplete");
+    assert.equal((await dossier(dossierId)).status, "complet");
+  });
+
+  it("doit valider le besoin : statut « besoin_valide », date de validation et trace", async () => {
+    // étant donné
+    await saveNeed(need());
+
+    // quand
+    const result = await validate();
+
+    // alors
+    assert.deepEqual(result.data, { status: "besoin_valide" });
     const validated = await dossier(dossierId);
     assert.equal(validated.status, "besoin_valide");
     assert.ok(validated.needAnalysis.validatedAt);
     assert.deepEqual((await events(dossierId)).at(-1).data, { from: "complet", to: "besoin_valide", need: true });
   });
 
-  it("une seconde validation ne change rien", async () => {
-    assert.deepEqual((await validate()).data, { status: "besoin_valide" });
+  it("doit ne rien changer quand le besoin est validé une seconde fois", async () => {
+    // quand
+    const result = await validate();
+
+    // alors
+    assert.deepEqual(result.data, { status: "besoin_valide" });
   });
 
-  it("fige le questionnaire du produit à la validation", async () => {
+  it("doit figer le questionnaire du produit à la validation", async () => {
+    // alors
     const validated = await dossier(dossierId);
     assert.ok(Array.isArray(validated.questionnaireSnapshot) && validated.questionnaireSnapshot.length > 0);
   });
 
-  it("le statut « besoin_valide » ne se pose que par la validation du besoin", async () => {
+  it("doit ne poser le statut « besoin_valide » que par la validation du besoin", async () => {
+    // étant donné
     const other = await completeDossier();
+
+    // quand
     const refused = await call("dossiers-changerStatut", token, { dossierId: other, status: "besoin_valide" });
+
+    // alors
     assert.equal(refused.error?.details?.reason, "use_validate_need");
   });
 
-  it("modifier un besoin validé annule la validation, et les deux changements sont tracés", async () => {
+  it("doit annuler la validation, et tracer les deux changements, quand un besoin validé est modifié", async () => {
+    // quand
     const result = await saveNeed(need({ budgetMax: 800 }));
+
+    // alors
     assert.equal(result.data.status, "complet");
 
     const reopened = await dossier(dossierId);
@@ -179,11 +259,15 @@ describe("Validation du besoin", () => {
     assert.deepEqual(statusChange.data, { from: "besoin_valide", to: "complet", automatic: true });
   });
 
-  it("repasser un dossier validé en « complet » annule aussi la validation", async () => {
+  it("doit aussi annuler la validation quand un dossier validé repasse en « complet »", async () => {
+    // étant donné
     await validate();
-    assert.deepEqual((await call("dossiers-changerStatut", token, { dossierId, status: "complet" })).data, {
-      status: "complet",
-    });
+
+    // quand
+    const result = await call("dossiers-changerStatut", token, { dossierId, status: "complet" });
+
+    // alors
+    assert.deepEqual(result.data, { status: "complet" });
     assert.equal((await dossier(dossierId)).needAnalysis.validatedAt, null);
   });
 });
