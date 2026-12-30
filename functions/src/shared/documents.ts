@@ -128,6 +128,8 @@ const DOCUMENT_HINTS: Partial<Record<DossierDocumentType, string[]>> = {
   cin: [
     "Carte nationale d'identité : nom (nom de naissance, pas le nom d'usage sauf s'il est seul), prénoms (garder le premier prénom),",
     "date de naissance, numéro du document (client.nationalId). L'adresse n'est imprimée qu'au verso de l'ancien modèle ; sinon, l'omettre.",
+    '- Civilité (question extra.*) : d\'après le sexe imprimé (M → homme, F → femme), avec l\'option correspondante ;',
+    '- Ville de naissance (question extra.*) : lieu de naissance imprimé.',
     "N'extrais jamais l'email ni le téléphone : ils ne figurent pas sur ce document.",
   ],
   permis: [
@@ -184,7 +186,7 @@ export function buildOcrPrompt(type: DossierDocumentType, questions: Question[])
     '',
     "Réponds à un maximum de ces champs : toute réponse imprimée sur le document, ou qui se déduit directement d'une valeur imprimée",
     "(calcul d'une durée entre deux dates, pays d'un document officiel, correspondance avec une option proposée). Pour une déduction,",
-    "mets une confiance de 0.7 au plus : le courtier la confirmera. Ne devine jamais civilité, situation familiale, profession ni revenus.",
+    "mets une confiance de 0.7 au plus : le courtier la confirmera. Ne devine jamais situation familiale, profession, revenus ni civilité (sauf sexe imprimé sur le document).",
     'Réponds UNIQUEMENT avec un JSON de la forme {"fields":[{"canonicalPath":"...","value":...,"confidence":0.0}]}.',
     'confidence est ta confiance entre 0 et 1. N\'invente jamais : un champ absent, illisible ou incertain est omis.',
     "N'utilise aucun autre canonicalPath que ceux listés.",

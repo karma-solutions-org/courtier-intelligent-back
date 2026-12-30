@@ -367,14 +367,14 @@ export function applyInsurerRequirements(
 
 /**
  * Questionnaire vu par un cabinet : une question découverte sur un extranet n'est gardée que si l'un de ses assureurs
- * est activé par le cabinet (les questions des autres assureurs ne le concernent pas et ne bloquent pas ses dossiers).
- * Aucun assureur choisi = tous les assureurs, comme pour `enabledInsurers` ailleurs.
+ * dans `insurerIds` (les questions des autres assureurs ne le concernent pas et ne bloquent pas ses dossiers).
+ * Aucun assureur = aucune de leurs questions, seulement les questions communes (D-09).
  */
-export function schemaForCabinet(schema: QuestionnaireSection[], enabledInsurers: string[]): QuestionnaireSection[] {
-  const enabled = enabledInsurers.length ? new Set(enabledInsurers) : null;
+export function schemaForCabinet(schema: QuestionnaireSection[], insurerIds: readonly string[]): QuestionnaireSection[] {
+  const enabled = new Set(insurerIds);
   // Un extranet où le champ a disparu (`absent`) ne compte plus.
   const sourcesOf = (question: Question) =>
-    (question.discoveredOn ?? []).filter(source => !source.absent && (!enabled || source.insurerId === null || enabled.has(source.insurerId)));
+    (question.discoveredOn ?? []).filter(source => !source.absent && (source.insurerId === null || enabled.has(source.insurerId)));
   const visible = (question: Question): boolean =>
     !question.mergedInto && (!question.discoveredOn?.length || sourcesOf(question).length > 0);
   return schema

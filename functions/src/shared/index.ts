@@ -14,6 +14,7 @@ export * from './pricing.js';
 export * from './question-matching.js';
 export * from './comparison.js';
 export * from './choice-synonyms.js';
+export * from './dossier-deductions.js';
 export * from './documents.js';
 export * from './proposal.js';
 export * from './assure-format.js';

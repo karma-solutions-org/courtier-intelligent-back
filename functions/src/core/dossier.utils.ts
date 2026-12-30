@@ -1,11 +1,11 @@
 import * as admin from "firebase-admin";
 import { FieldValue, Transaction } from "firebase-admin/firestore";
 import { HttpsError } from "firebase-functions/v2/https";
-import { cabinetPath, dossierPath, insurerPath, insurersPath, productPath } from "./firestore-paths";
+import { cabinetPath, dossierPath, insurerPath, productPath } from "./firestore-paths";
 import {
   DISCOVERED_SECTION_TITLE,
+  enabledInsurersFor,
   questionsOf,
-  schemaForCabinet,
   schemaWithComplements,
   type DossierEventType,
   type Product,
@@ -14,8 +14,9 @@ import {
 
 /**
  * Produit d'un dossier (questionnaire et référentiel des garanties) : la référence pour valider ce qui est enregistré.
- * Le questionnaire est celui des extranets choisis pour le dossier (`insurerIds`), à défaut ceux du cabinet : même
- * règle que l'app (schemaWithComplements). Les questions découvertes chez un autre assureur ne sont donc jamais exigées.
+ * Le questionnaire est celui des extranets choisis pour le dossier (`insurerIds`), à défaut ceux que le cabinet a cochés
+ * pour ce produit (aucun coché : seulement les questions communes, D-09) : même règle que l'app (schemaWithComplements).
+ * Les questions découvertes chez un autre assureur ne sont donc jamais exigées.
  * Avec un catalogue à socle (`core`), les compléments qu'aucun extranet choisi ne demande sont dans une dernière section
  * `optional` : jamais obligatoires (complétude), mais toujours acceptés à l'enregistrement (questionFor) et envoyés à
  * l'extension (`productPaths`, `quoteData`).
@@ -34,28 +35,16 @@ export async function loadProduct(
     throw new HttpsError("failed-precondition", "Produit introuvable : le catalogue n'est pas publié.");
   }
   const schema = product.get("questionnaireSchema") as QuestionnaireSection[];
-  const enabled = (cabinet.get("enabledInsurers") as string[] | undefined) ?? [];
-  const selected = insurerIds.length ? [...insurerIds] : enabled;
-  // Comme l'app (with-dossier-derived) : à défaut d'extranets choisis ou activés, tous ceux qui proposent le produit.
-  // Sinon le serveur exigerait des compléments que l'app range dans la section facultative.
+  const selected = insurerIds.length ? insurerIds : enabledInsurersFor(cabinet.data(), productId);
   const docs = selected.length
     ? await tx.getAll(...selected.slice(0, 50).map(id => admin.firestore().doc(insurerPath(id))))
-    : (
-        await tx.get(
-          admin.firestore().collection(insurersPath()).where("productsSupported", "array-contains", productId),
-        )
-      ).docs;
+    : [];
   const insurers = docs
     .filter(doc => doc.exists && ((doc.get("productsSupported") as string[] | undefined) ?? []).includes(productId))
     .map(doc => ({ id: doc.id, questions: doc.get("questions") as Record<string, string[]> | undefined }));
   // Questions apprises des parcours (champs-constater) : sans elles, le serveur exigerait ce que l'app ne pose pas.
   const learned = (product.get("insurerQuestions") as Record<string, string[]> | undefined) ?? {};
-  // Catalogue sans socle (`core`) et aucun extranet : tout le questionnaire, comme avant.
-  const questionnaireSchema = insurers.length
-    ? schemaWithComplements(schema, insurers, productId, learned)
-    : schema.some(section => section.questions.some(question => question.core))
-      ? schemaWithComplements(schema, [], productId, learned)
-      : schemaForCabinet(schema, selected);
+  const questionnaireSchema = schemaWithComplements(schema, insurers, productId, learned);
   return { questionnaireSchema, guaranteeCatalog: product.get("guaranteeCatalog") ?? [] };
 }
 

@@ -267,8 +267,8 @@ describe("schemaForCabinet", () => {
     assert.equal(schemaForCabinet(schema, ["allianz"]).length, 1);
   });
 
-  it("doit rendre tout le questionnaire quand aucun assureur n’est choisi", () => {
+  it("doit ne garder que les questions communes quand aucun assureur n’est choisi", () => {
     // alors
-    assert.deepEqual(schemaForCabinet(schema, []), schema);
+    assert.deepEqual(schemaForCabinet(schema, []), SCHEMA);
   });
 });

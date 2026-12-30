@@ -4,7 +4,7 @@
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { call, completeAutoData, DEVICE_A, ops, ouvrir, PASSWORD, signIn } from "./helpers.mjs";
+import { call, cocherExtranetsAuto, completeAutoData, DEVICE_A, ops, ouvrir, PASSWORD, signIn } from "./helpers.mjs";
 
 const require = createRequire(import.meta.url);
 const admin = require("firebase-admin");
@@ -31,8 +31,8 @@ const eventTypes = async dossierId =>
 const lancer = (dossierId, insurerId = "allianz") => call("tarification-lancer", token, { dossierId, insurerId });
 
 /** Un dossier Auto complet ; `validated` : besoin validé, prêt à tarifer. */
-async function newDossier({ validated = true } = {}) {
-  const { dossierId } = (await call("dossiers-creer", token, { assureId: "assure-1", productId: "auto" })).data;
+async function newDossier({ validated = true, productId = "auto" } = {}) {
+  const { dossierId } = (await call("dossiers-creer", token, { assureId: "assure-1", productId })).data;
   await call("dossiers-sauvegarder", token, { dossierId, patch: completeAutoData() });
   await call("dossiers-changerStatut", token, { dossierId, status: "complet" });
   if (validated) {
@@ -70,6 +70,7 @@ before(async () => {
   await db
     .doc(`ci_cabinets/${cabinetId}/ci_assures/assure-1`)
     .set({ type: "particulier", firstName: "Jean", lastName: "Dupont" });
+  await cocherExtranetsAuto(db, cabinetId);
   token = await signIn("admin-tarif@test.fr");
   await ouvrir(token, DEVICE_A);
 });
@@ -503,6 +504,7 @@ describe("Assureur ajouté pendant la tarification", () => {
     };
     await db.doc(`ci_insurers/${A}`).set({ ...base, productsSupported: ["auto"], questions: { auto: [] } });
     await db.doc(`ci_insurers/${B}`).set({ ...base, productsSupported: ["auto"], questions: { auto: [PATH] } });
+    await cocherExtranetsAuto(db, cabinetId);
   });
 
   /** Dossier en tarification chez A, sans la réponse que B exige (facultative pour A). */
@@ -673,5 +675,163 @@ describe("Fiabilité des extranets (fiabilite-extranets)", () => {
 
     // alors
     assert.equal(error.status, "PERMISSION_DENIED");
+  });
+});
+
+describe("Extranets cochés par produit (D-09)", () => {
+  // Un assureur pour les deux produits, et un seulement pour l'Habitation.
+  const BOTH = "d09-auto-habitation";
+  const HOME = "d09-habitation";
+  const QUESTION = "extra.d09_surface";
+  const cabinet = () => db.doc(`ci_cabinets/${cabinetId}`);
+  const cocher = insurersByProduct => cabinet().update({ insurersByProduct });
+  let before09;
+
+  before(async () => {
+    before09 = (await cabinet().get()).data();
+    const base = { extranetUrl: "https://extranet.test/", extranetDomains: ["extranet.test"], questions: {} };
+    await db.doc(`ci_insurers/${BOTH}`).set({ ...base, name: "Les deux", productsSupported: ["auto", "habitation"] });
+    await db.doc(`ci_insurers/${HOME}`).set({ ...base, name: "Habitation", productsSupported: ["habitation"] });
+    // Le questionnaire Habitation n'existe pas encore : celui de l'Auto en tient lieu, plus une question de BOTH.
+    const auto = (await db.doc("ci_products/auto").get()).data();
+    const section = {
+      title: "Questions des assureurs",
+      discovered: true,
+      questions: [
+        {
+          canonicalPath: QUESTION,
+          label: "Surface",
+          type: "text",
+          required: true,
+          discoveredOn: [{ insurerId: BOTH, origin: "https://extranet.test", fieldKey: "surface", required: true }],
+        },
+      ],
+    };
+    const questionnaireSchema = [...auto.questionnaireSchema, section];
+    await db.doc("ci_products/habitation").set({ ...auto, name: "Habitation", questionnaireSchema });
+  });
+
+  after(async () => {
+    // Les autres tests de ce fichier n'utilisent que l'Auto, avec tous les extranets cochés.
+    await cabinet().set(before09);
+    await db.doc("ci_products/habitation").delete();
+  });
+
+  it("doit accepter un extranet coché pour l'Auto dans un dossier Auto, et le refuser dans un dossier Habitation", async () => {
+    // étant donné
+    await cocher({ auto: [BOTH], habitation: [HOME] });
+    const auto = await newDossier();
+    const habitation = await newDossier({ productId: "habitation" });
+
+    // alors
+    assert.equal((await lancer(auto, BOTH)).data.dossierStatus, "tarification");
+    assert.equal((await lancer(habitation, BOTH)).error.details.reason, "insurer_not_available");
+    assert.equal((await lancer(habitation, HOME)).data.dossierStatus, "tarification");
+  });
+
+  it("doit refuser un extranet coché pour un produit qu'il ne traite pas", async () => {
+    // étant donné
+    await cocher({ auto: [HOME, BOTH] });
+    const dossierId = await newDossier();
+
+    // quand
+    const { error } = await lancer(dossierId, HOME);
+
+    // alors
+    assert.equal(error.details.reason, "insurer_not_available");
+    assert.equal(await job(dossierId, HOME), undefined);
+  });
+
+  it("doit demander de cocher les extranets, sans changer le dossier, quand aucun ne l'est pour le produit", async () => {
+    // étant donné
+    await cocher({ auto: [], habitation: [HOME] });
+    const dossierId = await newDossier();
+    const avant = await dossier(dossierId);
+
+    // quand
+    const { error } = await lancer(dossierId, BOTH);
+
+    // alors
+    assert.equal(error.status, "FAILED_PRECONDITION");
+    assert.equal(error.details.reason, "no_insurer_enabled");
+    assert.match(error.message, /cocher dans Paramètres/);
+    assert.deepEqual(await dossier(dossierId), avant);
+    assert.equal(await job(dossierId, BOTH), undefined);
+  });
+
+  it("doit accepter le devis saisi à la main d'un assureur non coché, et le refuser s'il ne traite pas le produit", async () => {
+    // étant donné
+    await cocher({ auto: [] });
+    const dossierId = await newDossier();
+    const saisir = insurerId =>
+      call("tarification-saisirOffre", token, { dossierId, insurerId, offer: manualOffer(), document: null });
+
+    // alors
+    assert.equal((await saisir(BOTH)).data.dossierStatus, "tarification");
+    assert.equal((await offer(dossierId, BOTH)).premiumAnnual, 640);
+    assert.equal((await saisir(HOME)).error.details.reason, "insurer_not_available");
+  });
+
+  it("doit laisser finir la tarification en cours d'un extranet décoché, mais ne plus en lancer de nouvelle", async () => {
+    // étant donné
+    await cocher({ auto: [BOTH, "allianz"] });
+    const dossierId = await newDossier();
+    await lancer(dossierId, BOTH);
+    await db.doc(`ci_cabinets/${cabinetId}/ci_dossiers/${dossierId}/ci_quoteJobs/${BOTH}`).update({
+      status: "needs_info",
+      missingFields: [{ canonicalPath: "driver.profession", label: "Profession", type: "text" }],
+    });
+
+    // quand
+    await cocher({ auto: ["allianz"] });
+    const answers = { "driver.profession": "Ingénieur" };
+    const completed = await call("tarification-completer", token, { dossierId, insurerId: BOTH, answers });
+
+    // alors
+    assert.equal(completed.data.success, true);
+    assert.equal((await job(dossierId, BOTH)).quoteData["driver.profession"], "Ingénieur");
+    assert.equal((await lancer(await newDossier(), BOTH)).error.details.reason, "insurer_not_available");
+  });
+
+  it("doit rendre obligatoires les questions des extranets cochés pour le produit, et seulement les communes sans extranet coché", async () => {
+    // étant donné
+    const missing = async () => {
+      const created = await call("dossiers-creer", token, { assureId: "assure-1", productId: "habitation" });
+      return (await dossier(created.data.dossierId)).completeness.missing;
+    };
+
+    // quand
+    await cocher({ auto: [BOTH], habitation: [BOTH] });
+    const checked = await missing();
+    await cocher({ auto: [BOTH], habitation: [] });
+    const unchecked = await missing();
+
+    // alors
+    assert.ok(checked.includes(QUESTION));
+    assert.deepEqual(unchecked, checked.filter(path => path !== QUESTION));
+  });
+
+  it("doit garder pour l'Auto le choix qu'un cabinet avait déjà fait, sans rien faire", async () => {
+    // étant donné
+    const { insurersByProduct: _nouveau, ...ancien } = before09;
+    await cabinet().set({ ...ancien, enabledInsurers: ["allianz"] });
+    const dossierId = await newDossier();
+
+    // alors
+    assert.equal((await lancer(dossierId, "allianz")).data.dossierStatus, "tarification");
+    assert.equal((await lancer(dossierId, BOTH)).error.details.reason, "insurer_not_available");
+    assert.equal(
+      (await lancer(await newDossier({ productId: "habitation" }), BOTH)).error.details.reason,
+      "no_insurer_enabled",
+    );
+  });
+
+  it("doit refuser de tarifer à un cabinet qui n'avait rien coché", async () => {
+    // étant donné
+    const { insurersByProduct: _nouveau, ...ancien } = before09;
+    await cabinet().set({ ...ancien, enabledInsurers: [] });
+
+    // alors
+    assert.equal((await lancer(await newDossier())).error.details.reason, "no_insurer_enabled");
   });
 });

@@ -1,6 +1,6 @@
 // ⚠️ Copie générée par scripts/sync-shared.mjs — ne pas modifier ici.
 import { CanonicalData, CanonicalPath, isCanonicalPath } from './canonical-paths.js';
-import type { Guarantee, Insurer, MissingField, Offer, OfferGuarantee, Question, QuestionnaireSection, QuoteJob } from './models.js';
+import type { Cabinet, Guarantee, Insurer, MissingField, Offer, OfferGuarantee, Question, QuestionnaireSection, QuoteJob } from './models.js';
 import { buildQuoteData, isAnswered, questionsOf } from './questionnaire.js';
 import type { DossierStatus, QuoteJobStatus } from './statuses.js';
 
@@ -28,11 +28,24 @@ export function isOfferToReview(offer: Pick<Offer, 'source' | 'review'> | null |
   return !!offer && offer.source === 'auto' && offer.review === 'pending';
 }
 
-/** Assureurs proposés pour un produit : ceux qui le tarifent, parmi ceux activés par le cabinet (aucun choix = tous). */
-export function insurersForProduct(insurers: Insurer[], productId: string, enabledInsurers: string[]): Insurer[] {
-  return insurers.filter(
-    insurer => supportsProduct(insurer, productId) && (enabledInsurers.length === 0 || enabledInsurers.includes(insurer.id)),
-  );
+/** Seul produit quand la liste était unique (`enabledInsurers`) : elle vaut pour lui. */
+const SINGLE_LIST_PRODUCT = 'auto';
+
+/**
+ * Extranets cochés par le cabinet pour un produit (D-09). Aucun coché = aucun, jamais « tous ». L'ancienne liste unique
+ * d'un cabinet reste son choix pour l'Auto, sans reprise de données, jusqu'à ce qu'il en enregistre un par produit.
+ */
+export function enabledInsurersFor(
+  cabinet: Partial<Pick<Cabinet, 'enabledInsurers' | 'insurersByProduct'>> | null | undefined,
+  productId: string,
+): string[] {
+  const list = cabinet?.insurersByProduct?.[productId] ?? (productId === SINGLE_LIST_PRODUCT ? cabinet?.enabledInsurers : undefined);
+  return Array.isArray(list) ? list : [];
+}
+
+/** Assureurs proposés pour un produit : ceux qui le tarifent, parmi `insurerIds` (cochés par le cabinet, ou choisis pour le dossier). */
+export function insurersForProduct(insurers: Insurer[], productId: string, insurerIds: readonly string[]): Insurer[] {
+  return insurers.filter(insurer => supportsProduct(insurer, productId) && insurerIds.includes(insurer.id));
 }
 
 /**

@@ -136,6 +136,9 @@ const choiceKey = (choice: string): string => {
   return EQUIVALENT_CHOICES.find(group => group.includes(text))?.[0] ?? text;
 };
 
+/** Deux choix qui disent la même chose : « M. » et « Homme », « Mme » et « Madame ». */
+export const isSameChoice = (a: string, b: string): boolean => choiceKey(a) === choiceKey(b);
+
 export function sameAnswerShape(a: AnswerShape, b: AnswerShape): boolean {
   const kind = kindOf(a);
   if (kind !== kindOf(b)) return false;

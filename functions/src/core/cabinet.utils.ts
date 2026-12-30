@@ -44,7 +44,8 @@ export async function createCabinet(input: NewCabinet): Promise<string> {
       overrides: input.overrides ?? null,
       limits,
       ownerUid: input.ownerUid,
-      enabledInsurers: [],
+      // Aucun extranet coché : l'admin les choisit produit par produit avant de tarifer (D-09).
+      insurersByProduct: {},
       enabledProducts: [],
       createdAt: FieldValue.serverTimestamp(),
     });

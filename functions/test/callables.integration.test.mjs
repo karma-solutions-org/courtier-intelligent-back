@@ -112,6 +112,11 @@ describe("Création du cabinet avec son offre", () => {
       delaiGraceJours: 14,
     });
   });
+
+  it("doit ne cocher aucun extranet : le cabinet les choisit avant de tarifer (D-09)", async () => {
+    // alors
+    assert.deepEqual((await db.doc(`ci_cabinets/${cabinetId}`).get()).get("insurersByProduct"), {});
+  });
 });
 
 describe("Inscription : creerMonCabinet et accepterInvitation", () => {

@@ -238,6 +238,17 @@ describe("détection du type de document", () => {
   });
 });
 
+describe("Civilité dans la consigne de lecture", () => {
+  it("doit être lue sur le sexe imprimé de la carte d'identité, jamais devinée ailleurs", () => {
+    // étant donné
+    const questions = [{ canonicalPath: "extra.civilite", label: "Civilité", type: "text" }];
+
+    // alors
+    assert.match(buildOcrPrompt("cin", questions), /Civilité.*sexe imprimé/);
+    assert.match(buildOcrPrompt("permis", questions), /Ne devine jamais .*civilité \(sauf sexe imprimé/);
+  });
+});
+
 describe("parseOcrResponse : valeur recopiée comme elle est imprimée", () => {
   const FULL = [
     {

@@ -36,7 +36,10 @@ export interface Cabinet {
   /** Réinitialisations d'appareil consommées durant le mois `month` (« AAAA-MM »). */
   deviceResets?: { month: string; count: number } | null;
   ownerUid: string;
-  enabledInsurers: string[];
+  /** Extranets cochés pour chaque produit (D-09) : `{ auto: ['oyat'], habitation: [] }`. Se lit avec `enabledInsurersFor`. */
+  insurersByProduct?: Record<string, string[]>;
+  /** Ancienne liste unique : vaut comme choix pour l'Auto tant que le cabinet n'a pas de choix par produit pour l'Auto. */
+  enabledInsurers?: string[];
   enabledProducts: string[];
   /** Assureurs pour lesquels l'extension clique elle-même sur « Obtenir mon tarif » (si le catalogue l'autorise). */
   autoSubmitInsurers?: string[];

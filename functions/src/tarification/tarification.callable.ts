@@ -11,6 +11,7 @@ import {
   buildJobQuoteData,
   canLaunchQuoteJob,
   computeCompleteness,
+  enabledInsurersFor,
   isAnswered,
   isQuoteDocumentPath,
   missingFieldQuestion,
@@ -54,32 +55,46 @@ async function loadPricingDossier(tx: Transaction, cabinetId: string, dossierId:
   return dossier;
 }
 
-/** L'assureur doit tarifer le produit du dossier et être activé par le cabinet (aucun choix = tous). */
+/** L'assureur existe et tarife le produit du dossier : suffit pour un devis saisi à la main (D-09). */
+async function loadInsurerForProduct(
+  tx: Transaction,
+  insurerId: string,
+  productId: string,
+): Promise<DocumentSnapshot> {
+  const insurer = await tx.get(admin.firestore().doc(insurerPath(insurerId)));
+  if (!insurer.exists) {
+    throw new HttpsError("not-found", "Assureur introuvable.");
+  }
+  const productsSupported = (insurer.get("productsSupported") as string[] | undefined) ?? [];
+  if (!supportsProduct({ productsSupported }, productId)) throw insurerNotAvailable();
+  return insurer;
+}
+
+const insurerNotAvailable = () =>
+  new HttpsError("failed-precondition", "Cet assureur n'est pas disponible pour ce produit dans votre cabinet.", {
+    reason: "insurer_not_available",
+  });
+
+/** Pour lancer l'extension, l'extranet doit aussi être coché par le cabinet pour ce produit ; aucun coché = aucun (D-09). */
 async function loadPricingInsurer(
   tx: Transaction,
   cabinetId: string,
   insurerId: string,
   productId: string,
 ): Promise<{ insurer: DocumentSnapshot; cabinet: DocumentSnapshot }> {
-  const db = admin.firestore();
   const [insurer, cabinet] = await Promise.all([
-    tx.get(db.doc(insurerPath(insurerId))),
-    tx.get(db.doc(cabinetPath(cabinetId))),
+    loadInsurerForProduct(tx, insurerId, productId),
+    tx.get(admin.firestore().doc(cabinetPath(cabinetId))),
   ]);
-  if (!insurer.exists) {
-    throw new HttpsError("not-found", "Assureur introuvable.");
-  }
-  const productsSupported = (insurer.get("productsSupported") as string[] | undefined) ?? [];
-  const enabled = (cabinet.get("enabledInsurers") as string[] | undefined) ?? [];
-  if (!supportsProduct({ productsSupported }, productId) || (enabled.length > 0 && !enabled.includes(insurerId))) {
+  const enabled = enabledInsurersFor(cabinet.data(), productId);
+  if (!enabled.length) {
     throw new HttpsError(
       "failed-precondition",
-      "Cet assureur n'est pas disponible pour ce produit dans votre cabinet.",
-      {
-        reason: "insurer_not_available",
-      },
+      "Aucun extranet n'est coché pour ce produit. Un administrateur doit en cocher dans Paramètres avant de tarifer.",
+      { reason: "no_insurer_enabled" },
     );
   }
+  if (!enabled.includes(insurerId)) throw insurerNotAvailable();
   return { insurer, cabinet };
 }
 
@@ -263,7 +278,7 @@ export const saisirOffre = onCall(CALLABLE_OPTIONS, async request => {
 
   return db.runTransaction(async tx => {
     const dossier = await loadPricingDossier(tx, cabinetId, dossierId);
-    await loadPricingInsurer(tx, cabinetId, insurerId, dossier.get("productId"));
+    await loadInsurerForProduct(tx, insurerId, dossier.get("productId"));
     const [job, previous] = await Promise.all([tx.get(jobRef), tx.get(offerRef)]);
     const { guaranteeCatalog } = await loadProduct(tx, cabinetId, dossier.get("productId"));
 

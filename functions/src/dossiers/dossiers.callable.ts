@@ -18,6 +18,7 @@ import {
 import {
   ACTIVE_QUOTE_JOB_STATUSES,
   computeCompleteness,
+  enabledInsurersFor,
   DOSSIER_STATUSES,
   SANS_SUITE_MOTIF_MAX,
   TERMINAL_DOSSIER_STATUSES,
@@ -94,8 +95,8 @@ async function reuseLastDossier(
 
 /**
  * Extranets envoyés pendant la tarification : un assureur choisi ne se retire plus (ses tarifs et son job en dépendent),
- * on ne peut qu'en ajouter. Les ajoutés doivent tarifer le produit du dossier et être activés par le cabinet (aucun
- * choix = tous), comme pour tarification-lancer. Liste identique : `added` vide, rien ne change.
+ * on ne peut qu'en ajouter. Les ajoutés doivent tarifer le produit du dossier et être cochés par le cabinet pour ce
+ * produit (D-09), comme pour tarification-lancer. Liste identique : `added` vide, rien ne change.
  * `frozen` : le dossier a un questionnaire figé (à compléter avec les questions des nouveaux assureurs).
  */
 async function addedInsurers(
@@ -121,14 +122,14 @@ async function addedInsurers(
     tx.get(db.doc(cabinetPath(cabinetId))),
     ...added.map(id => tx.get(db.doc(insurerPath(id)))),
   ]);
-  const enabled = (cabinet.get("enabledInsurers") as string[] | undefined) ?? [];
   const productId = dossier.get("productId") as string;
+  const enabled = enabledInsurersFor(cabinet.data(), productId);
   for (const insurer of insurers) {
     const productsSupported = (insurer.get("productsSupported") as string[] | undefined) ?? [];
     if (
       !insurer.exists ||
       !supportsProduct({ productsSupported }, productId) ||
-      (enabled.length > 0 && !enabled.includes(insurer.id))
+      !enabled.includes(insurer.id)
     ) {
       throw new HttpsError(
         "failed-precondition",

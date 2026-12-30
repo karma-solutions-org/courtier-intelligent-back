@@ -7,6 +7,7 @@ const require = createRequire(import.meta.url);
 const {
   autoSubmitFor,
   canLaunchQuoteJob,
+  enabledInsurersFor,
   insurersForProduct,
   isOfferToReview,
   isQuoteDocumentPath,
@@ -74,9 +75,9 @@ describe("assureurs d'un produit", () => {
       assert.equal(supportsProduct(insurers[2], "auto"), false);
     });
 
-    it("doit garder tous les assureurs qui tarifent le produit quand le cabinet n'a rien choisi", () => {
+    it("doit ne garder aucun assureur quand aucun n'est coché", () => {
       // alors
-      assert.deepEqual(insurersForProduct(insurers, "auto", []).map(i => i.id), ["a", "b"]);
+      assert.deepEqual(insurersForProduct(insurers, "auto", []), []);
     });
 
     it("doit ne garder que les assureurs activés qui tarifent le produit quand le cabinet a choisi", () => {
@@ -86,8 +87,40 @@ describe("assureurs d'un produit", () => {
 
     it("doit ne garder aucun assureur quand aucun ne tarife le produit", () => {
       // alors
-      assert.deepEqual(insurersForProduct(insurers, "vie", []), []);
+      assert.deepEqual(insurersForProduct(insurers, "vie", ["a", "b", "c"]), []);
     });
+  });
+});
+
+describe("enabledInsurersFor (extranets cochés par produit)", () => {
+  it("doit garder une liste propre à chaque produit", () => {
+    // étant donné
+    const cabinet = { insurersByProduct: { auto: ["a"], habitation: ["b"] } };
+
+    // alors
+    assert.deepEqual(enabledInsurersFor(cabinet, "auto"), ["a"]);
+    assert.deepEqual(enabledInsurersFor(cabinet, "habitation"), ["b"]);
+  });
+
+  it("doit garder pour l'Auto, et lui seul, l'ancien choix d'un cabinet", () => {
+    // étant donné
+    const cabinet = { enabledInsurers: ["a"], insurersByProduct: { habitation: ["b"] } };
+
+    // alors
+    assert.deepEqual(enabledInsurersFor(cabinet, "auto"), ["a"]);
+    assert.deepEqual(enabledInsurersFor({ enabledInsurers: ["a"] }, "habitation"), []);
+  });
+
+  it("doit oublier l'ancien choix quand le cabinet a choisi pour l'Auto, même si ce choix est vide", () => {
+    // alors
+    assert.deepEqual(enabledInsurersFor({ enabledInsurers: ["a"], insurersByProduct: { auto: [] } }, "auto"), []);
+  });
+
+  it("doit ne rendre aucun extranet quand rien n'est coché ou que la valeur n'est pas une liste", () => {
+    // alors
+    for (const cabinet of [null, undefined, {}, { enabledInsurers: [] }, { insurersByProduct: { auto: "a" } }]) {
+      assert.deepEqual(enabledInsurersFor(cabinet, "auto"), []);
+    }
   });
 });
 

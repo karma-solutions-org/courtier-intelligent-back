@@ -2,6 +2,7 @@
 // Lancer avec : npm run test
 import { after, before, beforeEach, describe, it } from "node:test";
 import fs from "node:fs";
+import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
@@ -205,6 +206,29 @@ describe("Droits dans un cabinet", () => {
     await assertSucceeds(
       updateDoc(doc(adminA(), "ci_cabinets/A"), { enabledInsurers: ["axa"], enabledProducts: ["auto"] }),
     );
+  });
+
+  it("doit laisser l'admin cocher des extranets différents pour chaque produit, et garder chaque liste", async () => {
+    // étant donné
+    const cabinet = doc(adminA(), "ci_cabinets/A");
+
+    // quand
+    await assertSucceeds(updateDoc(cabinet, { insurersByProduct: { auto: ["oyat"], habitation: ["axa"] } }));
+
+    // alors
+    assert.deepEqual((await getDoc(cabinet)).get("insurersByProduct"), { auto: ["oyat"], habitation: ["axa"] });
+  });
+
+  it("doit refuser qu'un courtier coche les extranets d'un produit", async () => {
+    // alors
+    await assertFails(updateDoc(doc(courtierA(), "ci_cabinets/A"), { insurersByProduct: { auto: ["oyat"] } }));
+  });
+
+  it("doit refuser des extranets par produit qui ne sont pas rangés par produit, ou trop nombreux", async () => {
+    // alors
+    await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A"), { insurersByProduct: ["oyat"] }));
+    const tooMany = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`produit-${i}`, []]));
+    await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A"), { insurersByProduct: tooMany }));
   });
 
   it("doit refuser qu'un courtier choisisse les assureurs actifs du cabinet", async () => {

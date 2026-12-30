@@ -40,6 +40,14 @@ export const ouvrir = (token, deviceId = DEVICE_A) =>
 export const ops = (script, ...args) =>
   execFileSync("node", [path.join(functionsDir, `lib/ops/${script}.js`), "--emulator", ...args], { encoding: "utf8" });
 
+/** Coche pour l'Auto tous les extranets du catalogue qui la proposent (sans choix, le serveur refuse de tarifer : D-09). */
+export async function cocherExtranetsAuto(db, cabinetId, ...autres) {
+  const insurers = await db.collection("ci_insurers").where("productsSupported", "array-contains", "auto").get();
+  await db
+    .doc(`ci_cabinets/${cabinetId}`)
+    .update({ "insurersByProduct.auto": [...insurers.docs.map(insurer => insurer.id), ...autres] });
+}
+
 /** Réponses obligatoires d'un dossier Auto complet (voir catalog/products/auto/questionnaire.json). */
 export const completeAutoData = () => ({
   "client.lastName": "Dupont",
