@@ -6,7 +6,18 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { deleteDoc, deleteField, doc, getDoc, serverTimestamp, setDoc, Timestamp, updateDoc } from "firebase/firestore";
+import {
+  collection,
+  deleteDoc,
+  deleteField,
+  doc,
+  getDoc,
+  getDocs,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+} from "firebase/firestore";
 
 const rulesPath = process.env.RULES_PATH
   ? path.resolve(process.env.RULES_PATH)
@@ -421,6 +432,46 @@ describe("Journal d'audit", () => {
       await assertFails(setDoc(doc(adminA(), "ci_cabinets/A/ci_auditLog/l2"), { type: "connexion" }));
       await assertFails(updateDoc(doc(adminA(), "ci_cabinets/A/ci_auditLog/l1"), { type: "autre" }));
       await assertFails(deleteDoc(doc(adminA(), "ci_cabinets/A/ci_auditLog/l1")));
+    });
+  });
+});
+
+describe("Conversations du chat", () => {
+  const CHATS = "ci_cabinets/A/ci_members/courtier-a/ci_chats";
+
+  describe("étant donné une conversation du courtier du cabinet A", () => {
+    beforeEach(async () => {
+      await env.withSecurityRulesDisabled(async context => {
+        await setDoc(doc(context.firestore(), `${CHATS}/c1`), { title: "assurance auto pour Hugo Petit" });
+        await setDoc(doc(context.firestore(), `${CHATS}/c1/ci_messages/m1`), { role: "courtier", text: "Bonjour" });
+      });
+    });
+
+    it("doit laisser ce courtier lire ses conversations et leurs messages", async () => {
+      // alors
+      await assertSucceeds(getDocs(collection(courtierA(), CHATS)));
+      await assertSucceeds(getDocs(collection(courtierA(), `${CHATS}/c1/ci_messages`)));
+    });
+
+    it("doit en refuser la lecture à l'admin du cabinet, à un autre cabinet et à un visiteur", async () => {
+      // alors
+      for (const other of [adminA(), adminB(), anonymous()]) {
+        await assertFails(getDocs(collection(other, CHATS)));
+        await assertFails(getDoc(doc(other, `${CHATS}/c1`)));
+        await assertFails(getDoc(doc(other, `${CHATS}/c1/ci_messages/m1`)));
+      }
+    });
+
+    it("doit en refuser la lecture depuis un autre appareil que celui de la session", async () => {
+      // alors
+      await assertFails(getDoc(doc(as("courtier-a", OTHER_DEVICE_AUTH_TIME), `${CHATS}/c1`)));
+    });
+
+    it("doit refuser toute écriture depuis le client, même à ce courtier", async () => {
+      // alors
+      await assertFails(setDoc(doc(courtierA(), `${CHATS}/c2`), { title: "Autre" }));
+      await assertFails(updateDoc(doc(courtierA(), `${CHATS}/c1/ci_messages/m1`), { text: "Modifié" }));
+      await assertFails(deleteDoc(doc(courtierA(), `${CHATS}/c1`)));
     });
   });
 });

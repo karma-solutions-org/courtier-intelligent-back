@@ -1035,6 +1035,16 @@ service cloud.firestore {
           request.resource.data.session.diff(resource.data.session).affectedKeys().hasOnly(['lastSeen']) &&
           request.resource.data.session.lastSeen == request.time;
         allow create, delete: if false;
+
+        // Conversations du chat (D-11) : lues par leur seul courtier, pas même par l'admin ; écrites par les Functions.
+        match /ci_chats/{chatId} {
+          allow read: if ciActive(cabinetId) && request.auth.uid == uid;
+          allow write: if false;
+          match /ci_messages/{messageId} {
+            allow read: if ciActive(cabinetId) && request.auth.uid == uid;
+            allow write: if false;
+          }
+        }
       }
 
       // Invitations : lecture par l'admin, écriture par les Functions.

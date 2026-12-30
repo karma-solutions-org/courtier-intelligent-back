@@ -45,3 +45,6 @@ export * as memoires from "./memoires/memoires.callable";
 
 // ── Fiabilité des extranets : bilan par assureur des tarifications du cabinet et incidents de l'extension (admin) ──
 export * as fiabilite from "./fiabilite/fiabilite.callable";
+
+// ── Chat de la page d'accueil : propose des actions, garde l'historique du courtier 3 mois (D-08, D-11) ──
+export * as chat from "./chat/chat.callable";

@@ -57,6 +57,12 @@ export function computeCompleteness(
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** Date qui existe : `Date.parse` accepte « 1985-02-31 » et la décale au 3 mars. */
+const isRealDate = (value: string): boolean => {
+  const time = ISO_DATE.test(value) ? Date.parse(value) : Number.NaN;
+  return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === value;
+};
+
 /**
  * Contrôle une réponse reçue (côté serveur : l'app n'est jamais crue sur parole).
  * Renvoie le message d'erreur, ou null si la valeur est acceptable. `null` (effacer) est toujours accepté.
@@ -83,7 +89,7 @@ export function validateAnswer(question: Question, value: unknown): string | nul
     case 'boolean':
       return typeof value === 'boolean' ? null : `« ${label} » : oui ou non attendu.`;
     case 'date':
-      return typeof value === 'string' && (value === '' || (ISO_DATE.test(value) && !Number.isNaN(Date.parse(value))))
+      return typeof value === 'string' && (value === '' || isRealDate(value))
         ? answerConstraintError(question, value)
         : `« ${label} » : date attendue (AAAA-MM-JJ).`;
     case 'choice':

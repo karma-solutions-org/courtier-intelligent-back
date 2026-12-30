@@ -138,6 +138,7 @@ describe("Validation des réponses", () => {
     assert.match(validateAnswer(question("insuranceHistory.currentlyInsured"), "oui"), /oui ou non/);
     assert.match(validateAnswer(question("client.birthDate"), "12/03/1985"), /date/);
     assert.match(validateAnswer(question("client.birthDate"), "1985-13-45"), /date/);
+    assert.match(validateAnswer(question("client.birthDate"), "1985-02-31"), /date/);
     assert.match(validateAnswer(question("vehicle.usage"), "spatial"), /choix invalide/);
     assert.match(validateAnswer(question("client.lastName"), 42), /texte/);
   });

@@ -41,6 +41,9 @@ Exportées par groupe dans `index.ts` (`export * as members from ...`) : le nom 
 | `memoires-enregistrer` | Extension Chrome | Apprend la structure d'un formulaire d'extranet (après un remplissage validé) : validation à la lettre, confirmation, remplacement d'une ancienne version |
 | `memoires-utiliser` / `memoires-invalider` | Extension Chrome | Compte une utilisation (au plus 1 par heure) / signale un échec ; à 2 cabinets distincts, la mémoire est invalidée |
 | `ia-proxy` | Extension Chrome | Appel à l'API d'IA : clé côté serveur, modèle imposé, tailles bornées, quota mensuel selon l'offre |
+| `chat-envoyer` | App, page d'accueil | Range le message du courtier, interroge l'IA et renvoie au plus une action proposée, contrôlée (D-08, D-11) ; n'exécute rien |
+| `chat-terminerAction` | App, page d'accueil | Note l'action faite, refusée ou en échec, et propose l'étape suivante sans appel d'IA |
+| `chat-nettoyer` | Planifiée, chaque nuit à 3 h | Supprime les conversations sans message depuis 3 mois |
 | `equipe-activerMembre` | Admin du cabinet | Désactive / réactive un membre (révoque ses sessions) |
 
 Région : **europe-west3** (le front appelle la même).

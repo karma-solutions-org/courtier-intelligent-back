@@ -221,7 +221,7 @@ export function parseDetectedType(text: string): DossierDocumentType | null {
 }
 
 /** Le premier objet JSON d'un texte (l'IA l'entoure parfois de ```json … ```). */
-function extractJson(text: string): unknown {
+export function extractJson(text: string): unknown {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start < 0 || end <= start) return null;
@@ -337,7 +337,7 @@ function readChoice(question: Question, text: string): string | null {
  * (« 16/10/1985 », « 5 CV », « Gazole », « Oui ») : la même information dans une autre écriture n'est pas perdue. Une
  * valeur qui ne se traduit pas sans deviner est rendue telle quelle, et `validateAnswer` l'écarte.
  */
-function normalizeOcrValue(question: Question, value: unknown): CanonicalValue {
+export function normalizeOcrValue(question: Question, value: unknown): CanonicalValue {
   if (value === null || value === undefined) return null;
   if (typeof value === 'string') {
     value = value.trim();

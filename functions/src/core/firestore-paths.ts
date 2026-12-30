@@ -27,3 +27,8 @@ export const documentsPath = (cabinetId: string, dossierId: string) =>
 export const cabinetMemoryPath = (cabinetId: string, key: string) => `ci_cabinets/${cabinetId}/ci_formMemories/${key}`;
 /** Comptes déjà rattachés à un cabinet (un par uid) : verrou de `creerMonCabinet` et `accepterInvitation`. */
 export const userCabinetPath = (uid: string) => `ci_userCabinets/${uid}`;
+/** Conversations du chat, rangées sous la fiche du courtier : lui seul les lit (D-08, D-11). */
+export const chatsPath = (cabinetId: string, uid: string) => `${memberPath(cabinetId, uid)}/ci_chats`;
+export const chatPath = (cabinetId: string, uid: string, chatId: string) => `${chatsPath(cabinetId, uid)}/${chatId}`;
+export const chatMessagesPath = (cabinetId: string, uid: string, chatId: string) =>
+  `${chatPath(cabinetId, uid, chatId)}/ci_messages`;

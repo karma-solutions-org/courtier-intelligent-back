@@ -27,3 +27,4 @@ export * from './ai-prompts.js';
 export * from './extranet-profiles.js';
 export * from './public-suffix.js';
 export * from './dossier-reuse.js';
+export * from './chat.js';

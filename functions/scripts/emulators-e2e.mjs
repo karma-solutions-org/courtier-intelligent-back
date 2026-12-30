@@ -6,9 +6,10 @@
 //
 // La commande tourne dans le dossier d'où le script est lancé (le front), avec les variables
 // FIRESTORE_EMULATOR_HOST, FIREBASE_AUTH_EMULATOR_HOST… posées par `firebase emulators:exec`.
+// Un faux service d'IA répond au chat (scripts/fake-ia.mjs) : aucun appel à Gemini, aucune clé.
 // Le catalogue (ci_plans, ci_insurers, ci_products, ci_guaranteeSynonyms) est publié une fois : les tests
 // du front vident le reste avant chaque test et injectent leurs propres données.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,6 +36,12 @@ function _run(command, cwd) {
 _run("node scripts/build-rules.mjs", _FUNCTIONS);
 // `tsc` seul, comme test:integration : sync-shared refuserait une copie du front en cours de modification.
 _run("npx tsc", _FUNCTIONS);
+
+// Processus à part : `spawnSync` bloque celui-ci. Il s'arrête avec ce script, quelle que soit l'issue.
+const _ia = spawn(process.execPath, [path.join(_FUNCTIONS, "scripts", "fake-ia.mjs")], { stdio: "inherit" });
+// `unref` : il n'empêche pas ce script de se terminer.
+_ia.unref();
+process.on("exit", () => _ia.kill());
 
 const _seed = `node ${path.join(_FUNCTIONS, "lib", "ops", "seed-catalog.js")} --emulator`;
 _run(
