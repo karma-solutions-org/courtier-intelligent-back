@@ -7,6 +7,7 @@ const require = createRequire(import.meta.url);
 const {
   buildSystemPrompt,
   decide,
+  openDocument,
   isSupported,
   nextRequest,
   OUT_OF_SCOPE_TEXT,
@@ -135,6 +136,17 @@ describe("Actions proposées par le chat", () => {
     const noDossier = answerTo("lis la carte grise", { type: "lire_document", document: "carte_grise" });
     assert.equal(noDossier.action, null);
     assert.match(noDossier.text, /d'abord un dossier/);
+  });
+
+  it("doit ouvrir la lecture d'un document joint, seulement pour un dossier encore modifiable", () => {
+    // alors
+    assert.deepEqual(openDocument(withDossier()).action, {
+      type: "lire_document",
+      dossierId: "d1",
+      documentType: null,
+    });
+    assert.equal(openDocument(state()).action, null);
+    assert.equal(openDocument(withDossier({ status: "souscrit" })).action, null);
   });
 
   it("doit ne lancer la tarification qu'une fois la couverture validée, chez les extranets cochés", () => {

@@ -409,6 +409,22 @@ const askAgain = ({ refused, missing }: Sorted): string[] => [
   ...(missing.length ? [`Pouvez-vous me préciser : ${[...new Set(missing)].join(", ")} ?`] : []),
 ];
 
+const NOT_EDITABLE_TEXT = "Ce dossier n'est plus modifiable.";
+
+/** Le courtier joint lui-même un document (« Joindre un document ») : même action que `lire_document`, sans appel d'IA. */
+export function openDocument(state: ChatState): ChatDecision {
+  const { dossier, productId } = state;
+  if (!dossier) return { text: needsDossier(state), action: null, productId };
+  if (!ANSWERS_EDITABLE_DOSSIER_STATUSES.includes(dossier.status)) {
+    return { text: NOT_EDITABLE_TEXT, action: null, productId };
+  }
+  return {
+    text: "Je lis vos documents et je vous montre ce que j'y trouve. Rien n'est enregistré sans votre accord.",
+    action: { type: "lire_document", dossierId: dossier.id, documentType: null },
+    productId,
+  };
+}
+
 /**
  * Transforme la réponse de l'IA en ce que le chat répond. Seule une action de la liste fermée en sort, avec des
  * identifiants pris dans la conversation et des valeurs que le courtier a écrites.
@@ -464,7 +480,7 @@ export function decide(aiText: string, state: ChatState, turns: ChatTurn[]): Cha
 
   const { dossier } = state;
   if (!dossier) return say(needsDossier(current));
-  if (!ANSWERS_EDITABLE_DOSSIER_STATUSES.includes(dossier.status)) return say("Ce dossier n'est plus modifiable.");
+  if (!ANSWERS_EDITABLE_DOSSIER_STATUSES.includes(dossier.status)) return say(NOT_EDITABLE_TEXT);
 
   switch (raw.type) {
     case "lire_document": {

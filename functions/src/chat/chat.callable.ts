@@ -12,11 +12,13 @@ import {
   type ChatAction,
   type ChatActionOutcome,
   type ChatFailure,
+  type ChatReply,
 } from "../shared/index.js";
 import {
   buildSystemPrompt,
   decide,
   nextRequest,
+  openDocument,
   proposeClient,
   proposeDossier,
   proposePricing,
@@ -68,17 +70,29 @@ async function receive(
   return saveBrokerMessage(owner, chatId, text);
 }
 
+/** « Joindre un document » : le chat ouvre la lecture, l'app envoie les fichiers et montre ce qui est lu. */
+async function attachDocument(owner: ChatOwner, data: Record<string, unknown>): Promise<ChatReply> {
+  const chatId = requireId(data.chatId, "conversation");
+  const decision = openDocument(await loadState(owner.cabinetId, await loadChat(owner, chatId)));
+  if (!decision.action) throw new HttpsError("failed-precondition", decision.text, { reason: "no_document" });
+  await saveBrokerMessage(owner, chatId, "Je joins un document.");
+  return saveReply(owner, chatId, decision);
+}
+
 /**
  * Un message du courtier → une réponse et, au plus, UNE action proposée (D-08). Rien n'est exécuté ici : l'app exécute
  * l'action après confirmation (`CHAT_ACTIONS[type].confirm`), puis appelle `chat-terminerAction`.
  * Compte un appel d'IA du cabinet (`limits.appelsIaParMois`), rendu si l'IA n'a pas répondu ; le message, lui, reste dans
  * la conversation avec la raison de l'échec et se renvoie par son `messageId`. Aucun contenu n'est journalisé.
- * Données : { chatId?, text } ou { chatId, messageId } → ChatReply.
+ * Données : { chatId?, text } ou { chatId, messageId } → ChatReply. { chatId, document: true } : le courtier joint un
+ * document à son dossier, sans appel d'IA ici (sa lecture, elle, en compte un : `documents-analyser`).
  */
 export const envoyer = onCall({ ...CALLABLE_OPTIONS, secrets: [GEMINI_API_KEY], timeoutSeconds: 90 }, async request => {
   const { cabinetId, uid } = await getActiveMembership(request);
   const owner = { cabinetId, uid };
-  const { chatId, messageId } = await receive(owner, (request.data ?? {}) as Record<string, unknown>);
+  const data = (request.data ?? {}) as Record<string, unknown>;
+  if (data.document === true) return attachDocument(owner, data);
+  const { chatId, messageId } = await receive(owner, data);
   const ref = messageRef(owner, chatId, messageId);
 
   try {

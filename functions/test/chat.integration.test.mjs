@@ -167,6 +167,54 @@ describe("Action proposée", () => {
   });
 });
 
+describe("Document joint par le courtier", () => {
+  const attach = chatId => call("chat-envoyer", token, { chatId, document: true });
+
+  it("doit refuser tant que la conversation n'a pas de dossier, sans rien y écrire", async () => {
+    // étant donné
+    ia.setReplies(HELLO);
+    const { chatId } = (await send("bonjour")).data;
+
+    // quand
+    const refused = await attach(chatId);
+
+    // alors
+    assert.equal(refused.error?.details?.reason, "no_document");
+    assert.equal((await messages(chatId)).length, 2);
+  });
+
+  it("doit ouvrir la lecture sans appel d'IA, puis demander ce qui manque encore", async () => {
+    // étant donné
+    ia.setReplies(HELLO);
+    const { chatId } = (await send("bonjour")).data;
+    const { id: assureId } = (
+      await call("assures-creer", token, { type: "particulier", firstName: "Ana", lastName: "Roy" })
+    ).data;
+    const { dossierId } = (await call("dossiers-creer", token, { assureId, productId: "auto" })).data;
+    await chatDoc(chatId).update({ assureId, productId: "auto", dossierId });
+    const before = await calls();
+
+    // quand
+    const reading = (await attach(chatId)).data;
+
+    // alors
+    assert.deepEqual(reading.action, { type: "lire_document", dossierId, documentType: null });
+    assert.equal(await calls(), before);
+    const [, , broker, assistant] = await messages(chatId);
+    assert.equal(broker.role, "courtier");
+    assert.equal(assistant.actionStatus, "proposed");
+
+    // quand : l'app a enregistré ce que le courtier a coché
+    const { "client.email": email } = completeAutoData();
+    await call("dossiers-sauvegarder", token, { dossierId, patch: { "client.email": email ?? "ana@test.fr" } });
+    const next = (await finish(reading, "done")).data;
+
+    // alors
+    assert.match(next.text, /Il me faut encore/);
+    assert.doesNotMatch(next.text, /Email/);
+  });
+});
+
 describe("Demande hors de la liste", () => {
   it("doit répondre qu'il ne peut pas aider, sans action", async () => {
     // étant donné

@@ -5,7 +5,7 @@
 //   { "assurance auto pour Hugo Petit": { "type": "chercher_client", "recherche": "Hugo Petit" },
 //     "bonjour": { "status": 503 } }
 //
-// La clé est le texte exact du dernier message ; la valeur, le JSON rendu par l'IA, ou `{ status }` pour une panne.
+// La clé est le texte exact du dernier message, ou le contenu du fichier pour un document à lire ; la valeur, le JSON rendu par l'IA, ou `{ status }` pour une panne.
 // Un message sans réponse prévue reçoit une erreur 503, comme une IA en panne : l'extension, qui passe par le même
 // service, se comporte alors comme sans IA. `PUT` remplace toutes les réponses.
 import http from "node:http";
@@ -35,7 +35,10 @@ export function startFakeIa(port = FAKE_IA_PORT) {
       return send(200, {});
     }
     requests.push(body);
-    const reply = replies[body.contents?.at(-1)?.parts?.at(-1)?.text] ?? { status: 503 };
+    const parts = body.contents?.at(-1)?.parts ?? [];
+    const file = parts.find(part => part.inlineData)?.inlineData.data;
+    const key = file ? Buffer.from(file, "base64").toString("utf8") : parts.at(-1)?.text;
+    const reply = replies[key] ?? { status: 503 };
     if (reply.status) return send(reply.status, { error: { code: reply.status } });
     return send(200, {
       candidates: [{ content: { role: "model", parts: [{ text: JSON.stringify(reply) }] }, finishReason: "STOP" }],
